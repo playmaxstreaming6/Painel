@@ -585,7 +585,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (trocar) trocar.onclick = function () {
       demoPapel = ehAdmin ? "revendedor" : "adm"; aplicarDemo(); render();
     };
-    ligarView();
+    /* Carregando: o conteúdo é só o aviso "Carregando…", os elementos
+       da view ainda não existem — ligar a view aqui quebrava o login
+       com "Cannot set properties of null (setting 'innerHTML')". */
+    if (!carregando) ligarView();
   }
   function conteudoView() {
     if (view === "revendedores") return viewRevendedores();
