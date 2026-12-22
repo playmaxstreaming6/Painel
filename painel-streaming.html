@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Max Streaming — Painel de Revendedores</title>
+<style>
+  :root{
+    --bg:#070714; --bg2:#0d0d24; --card:#12122b; --card2:#171736;
+    --borda:#26265a; --texto:#eef0ff; --muted:#9aa3d0;
+    --azul:#22c8ff; --roxo:#8b5cff; --rosa:#ff4fd8;
+    --verde:#2fe08a; --amarelo:#ffd166; --vermelho:#ff5c7a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:radial-gradient(900px 500px at 85% -10%,rgba(139,92,255,.35),transparent 60%),
+               radial-gradient(800px 500px at -10% 10%,rgba(34,200,255,.25),transparent 60%),var(--bg);
+    color:var(--texto);min-height:100vh}
+  a{color:var(--azul)}
+  .wrap{max-width:1180px;margin:0 auto;padding:1rem}
+  .layout{display:flex;gap:1rem;align-items:flex-start}
+  .menu{width:230px;flex:0 0 230px;background:linear-gradient(180deg,var(--card2),var(--card));
+    border:1px solid var(--borda);border-radius:16px;padding:1rem;position:sticky;top:1rem;
+    box-shadow:0 0 24px rgba(139,92,255,.18)}
+  .menu .marca-nome{font-size:1.15rem;font-weight:800;line-height:1.2;
+    background:linear-gradient(90deg,var(--azul),var(--roxo),var(--rosa));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .menu .sub{color:var(--muted);font-size:.82rem;margin:.25rem 0 1rem}
+  .menu button.item{display:block;width:100%;text-align:left;background:none;border:0;
+    color:var(--texto);padding:.65rem .7rem;border-radius:10px;cursor:pointer;font-size:.95rem}
+  .menu button.item:hover{background:rgba(34,200,255,.12)}
+  .menu button.item.ativo{background:linear-gradient(90deg,rgba(34,200,255,.25),rgba(139,92,255,.25));
+    box-shadow:inset 0 0 0 1px var(--borda)}
+  .menu .rodape{border-top:1px solid var(--borda);margin-top:1rem;padding-top:.8rem;
+    color:var(--muted);font-size:.85rem;line-height:1.5}
+  .conteudo{flex:1;min-width:0}
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--borda);
+    border-radius:16px;padding:1rem;margin-bottom:1rem;box-shadow:0 0 18px rgba(34,200,255,.08)}
+  h1{font-size:1.45rem;margin:.2rem 0 .6rem} h2{font-size:1.1rem;margin:.2rem 0 .7rem}
+  .muted{color:var(--muted)} .small{font-size:.85rem}
+  .row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+  .grow{flex:1;min-width:160px}
+  label{display:block;font-size:.85rem;color:var(--muted);margin:.6rem 0 .25rem}
+  input,select,textarea{width:100%;padding:.62rem .7rem;border-radius:10px;border:1px solid var(--borda);
+    background:#0a0a1f;color:var(--texto);font-size:1rem}
+  input:focus,select:focus,textarea:focus{outline:2px solid var(--azul);outline-offset:0}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:.8rem}
+  @media(max-width:820px){.layout{flex-direction:column}.menu{width:100%;flex:none;position:static}
+    .menu nav{display:flex;flex-wrap:wrap;gap:.3rem}.menu button.item{width:auto}
+    .grid2,.grid3{grid-template-columns:1fr}}
+  .btn{border:1px solid var(--borda);background:#1a1a3d;color:var(--texto);border-radius:10px;
+    padding:.55rem .9rem;cursor:pointer;font-size:.92rem}
+  .btn:hover{border-color:var(--azul)}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn-primario{background:linear-gradient(90deg,var(--azul),var(--roxo));border:0;color:#fff;font-weight:700;
+    box-shadow:0 0 14px rgba(139,92,255,.45)}
+  .btn-verde{background:linear-gradient(90deg,#0f9d63,var(--verde));border:0;color:#04150c;font-weight:700}
+  .btn-perigo{border-color:var(--vermelho);color:var(--vermelho);background:none}
+  .btn-bloco{width:100%;margin-top:.8rem;padding:.75rem}
+  .pill{display:inline-block;padding:.12rem .55rem;border-radius:999px;font-size:.78rem;font-weight:700;
+    border:1px solid var(--borda)}
+  .pill-verde{color:var(--verde);border-color:var(--verde)}
+  .pill-amarelo{color:var(--amarelo);border-color:var(--amarelo)}
+  .pill-vermelho{color:var(--vermelho);border-color:var(--vermelho)}
+  .pill-azul{color:var(--azul);border-color:var(--azul)}
+  .aviso{border:1px solid var(--amarelo);color:var(--amarelo);border-radius:12px;
+    padding:.8rem 1rem;margin-bottom:1rem;background:rgba(255,209,102,.07)}
+  .aviso-erro{border-color:var(--vermelho);color:var(--vermelho);background:rgba(255,92,122,.07)}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8rem;margin-bottom:1rem}
+  .stat{background:var(--card);border:1px solid var(--borda);border-radius:14px;padding:.8rem}
+  .stat .valor{font-size:1.5rem;font-weight:800}
+  .stat .rotulo{color:var(--muted);font-size:.82rem}
+  .item-lista{border:1px solid var(--borda);border-radius:12px;padding:.8rem;margin-bottom:.6rem;background:rgba(10,10,31,.55)}
+  .item-lista .titulo{font-weight:700}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .url{word-break:break-all;color:var(--muted);font-size:.82rem}
+  .toast{position:fixed;left:50%;bottom:1.2rem;transform:translateX(-50%);z-index:50;
+    background:#171736;border:1px solid var(--azul);color:var(--texto);border-radius:12px;
+    padding:.7rem 1rem;box-shadow:0 0 20px rgba(34,200,255,.4);max-width:92vw;text-align:center}
+  .login-box{max-width:430px;margin:6vh auto}
+  .logo-login{text-align:center;font-size:1.9rem;font-weight:900;
+    background:linear-gradient(90deg,var(--azul),var(--roxo),var(--rosa));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .abas{display:flex;gap:.4rem;margin:1rem 0}
+  .abas button{flex:1}
+  .foto-preview{max-width:220px;max-height:140px;border-radius:10px;border:1px solid var(--borda);display:block}
+  .foto-vazia{width:220px;height:110px;border:1px dashed var(--borda);border-radius:10px;
+    display:flex;align-items:center;justify-content:center;color:var(--muted)}
+  .check{width:auto}
+</style>
+</head>
+<body>
+<div id="app" class="wrap"></div>
+<div id="toast" class="toast" hidden role="status"></div>
+
+<script>
+/* Configuração pública do projeto Firebase do streaming
+   (max-streaming-e26e7, separado das entregas). A apiKey identifica
+   o projeto; quem protege os dados são as regras do Firestore.
+   O build injeta o valor real. */
+window.STREAMING_CONFIG = {
+  apiKey: "AIzaSyBIwXlIZ8hmUALnSeOhKehnyIPnGog03d8",
+  projectId: "max-streaming-e26e7"
+};
+</script>
+
+<script>
+/* ===== Lógica pura (MAC, créditos, vencimentos) — testável em node ===== */
+var StreamingLogic = (function () {
+  "use strict";
+  var DIA = 86400000;
+
+  function soHex(s) { return String(s == null ? "" : s).replace(/[^0-9A-Fa-f]/g, "").toUpperCase(); }
+  /* ID do documento: MAC sem dois-pontos, maiúsculas (12 hex). */
+  function macId(s) { return soHex(s).slice(0, 12); }
+  function macValido(s) { return /^[0-9A-F]{12}$/.test(macId(s)) && soHex(s).length === 12; }
+  /* Máscara AA:BB:CC:DD:EE:FF a partir do que foi digitado. */
+  function formatarMac(s) {
+    var h = macId(s), partes = [];
+    for (var i = 0; i < h.length; i += 2) partes.push(h.slice(i, i + 2));
+    return partes.join(":");
+  }
+
+  /* Estado do painel do revendedor. */
+  function estadoRevendedor(rev, agora) {
+    agora = agora || Date.now();
+    if (!rev || rev.ativo !== true) return "pendente";
+    if (!rev.vencimentoMillis || rev.vencimentoMillis <= agora) return "vencido";
+    return "ativo";
+  }
+  function diasRestantes(vencimentoMillis, agora) {
+    agora = agora || Date.now();
+    if (!vencimentoMillis || vencimentoMillis <= agora) return 0;
+    return Math.ceil((vencimentoMillis - agora) / DIA);
+  }
+  /* Renovação soma a partir do vencimento atual se ele ainda está
+     no futuro; se já venceu, soma a partir de hoje. */
+  function renovacaoMillis(vencimentoAtual, dias, agora) {
+    agora = agora || Date.now();
+    var base = vencimentoAtual && vencimentoAtual > agora ? vencimentoAtual : agora;
+    return base + dias * DIA;
+  }
+  function licencaEstado(cliente, agora) {
+    agora = agora || Date.now();
+    if (!cliente || cliente.ativo !== true) return "desativada";
+    if (!cliente.licencaVencimentoMillis || cliente.licencaVencimentoMillis <= agora) return "vencida";
+    return "ativa";
+  }
+  /* Custo em créditos da operação. ADM não consome. */
+  function custoOperacao(tipo, config, ehAdmin) {
+    if (ehAdmin) return 0;
+    var c = config || {};
+    var v = tipo === "cadastro" ? c.custoCadastro : c.custoRenovacao;
+    return typeof v === "number" && isFinite(v) && v >= 0 ? Math.floor(v) : 1;
+  }
+  function podePagar(saldo, custo) {
+    return typeof saldo === "number" && saldo >= custo;
+  }
+  /* Saldo após o débito, ou null se insuficiente (nunca negativo). */
+  function aplicarDebito(saldo, custo) {
+    return podePagar(saldo, custo) ? saldo - custo : null;
+  }
+  /* Editar estendendo a licença = renovação (cobra); sem estender, grátis. */
+  function edicaoEhRenovacao(licencaAntiga, licencaNova) {
+    return licencaNova > licencaAntiga;
+  }
+  function validarCliente(d) {
+    var erros = [];
+    if (!macValido(d.mac)) erros.push("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF).");
+    if (String(d.nomeCliente || "").length > 80) erros.push("Nome do cliente: no máximo 80 caracteres.");
+    if (String(d.nomePlaylist || "").length > 80) erros.push("Nome da playlist: no máximo 80 caracteres.");
+    var url = String(d.urlM3u || "").trim();
+    if (!url) erros.push("Informe a URL M3U.");
+    else if (url.length > 2000) erros.push("URL M3U: no máximo 2000 caracteres.");
+    else if (!/^https?:\/\/.+/.test(url)) erros.push("URL M3U deve começar com http:// ou https://");
+    return erros;
+  }
+  return {
+    DIA: DIA, macId: macId, macValido: macValido, formatarMac: formatarMac,
+    estadoRevendedor: estadoRevendedor, diasRestantes: diasRestantes,
+    renovacaoMillis: renovacaoMillis, licencaEstado: licencaEstado,
+    custoOperacao: custoOperacao, podePagar: podePagar,
+    aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
+    validarCliente: validarCliente
+  };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = StreamingLogic;
+</script>
+
+<script>
+/* Painel de revendedores Max Streaming — HTML/CSS/JS puro, Firebase REST
+   (sem SDK), mesmo projeto das entregas. Coleções: admins (o mesmo ADM
+   das entregas), streaming_revendedores, streaming_marcas,
+   streaming_clientes, streaming_config, streaming_debito_marcador.
+   Cadastro/renovação de cliente pelo revendedor vai num batch (commit)
+   com o débito de créditos — as regras do Firestore conferem tudo.
+   Demonstração com dados fictícios: abra com ?demo=1. */
+(function () {
+  "use strict";
+  var L = StreamingLogic;
+  var CONFIG = window.STREAMING_CONFIG || {};
+  var SESSION_KEY = "maxstreaming_painel_sessao";
+  var demo = /[?&]demo=1/.test(location.search);
+
+  var session = null;      // {uid,email,idToken,refreshToken,expiresAt}
+  var ehAdmin = false;
+  var eu = null;           // streaming_revendedores/{uid} (null p/ ADM sem cadastro)
+  var marca = {};          // streaming_marcas/{uid}
+  var config = { custoCadastro: 1, custoRenovacao: 1 };
+  var clientes = [];       // meus clientes (revendedor ou avulsos do ADM)
+  var revendedores = [];   // só ADM
+  var view = "usuarios";   // usuarios|revendedores|personalizacao|conta|config
+  var buscaClientes = "", buscaRevendedores = "";
+  var selecionados = {};
+  var editandoId = null;   // MAC id em edição, "" = novo, null = form fechado
+  var carregando = false;
+  var demoPapel = "revendedor";
+
+  /* ---------------- utilidades ---------------- */
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function texto(v) { return typeof v === "string" ? v.trim() : ""; }
+  function num(v, padrao) { var n = typeof v === "number" ? v : parseFloat(v); return isFinite(n) ? n : (padrao || 0); }
+  function dataLabel(ms) { return ms ? new Date(ms).toLocaleDateString("pt-BR") : "—"; }
+  function dataInput(ms) {
+    if (!ms) return "";
+    var d = new Date(ms);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+      String(d.getDate()).padStart(2, "0");
+  }
+  function toast(msg) {
+    var t = $("toast"); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () { t.hidden = true; }, 3800);
+  }
+  function erroAmigavel(e) {
+    var msg = (e && e.message) || "Erro inesperado.";
+    if (/EMAIL_EXISTS/.test(msg)) return "Este e-mail já tem cadastro. Tente entrar.";
+    if (/INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND/.test(msg)) return "E-mail ou senha incorretos.";
+    if (/WEAK_PASSWORD/.test(msg)) return "Senha fraca: use pelo menos 6 caracteres.";
+    if (/INVALID_EMAIL/.test(msg)) return "E-mail inválido.";
+    if (/TOO_MANY_ATTEMPTS/.test(msg)) return "Muitas tentativas. Aguarde um pouco e tente de novo.";
+    if (/ALREADY_EXISTS/.test(msg)) return "Este MAC já está cadastrado (pode ser de outro revendedor). Confira o MAC.";
+    if (/FAILED_PRECONDITION/.test(msg)) return "Os dados mudaram no servidor (saldo ou cliente). Atualize a página e tente de novo.";
+    if (/PERMISSION_DENIED|insufficient permissions/i.test(msg))
+      return "Sem permissão no servidor. Confira: regras novas publicadas, painel ativo, dentro do vencimento e créditos suficientes.";
+    if (/Failed to fetch|NetworkError/i.test(msg)) return "Sem conexão com o servidor. Confira a internet e tente de novo.";
+    return msg.length <= 300 ? msg : "Erro do servidor. Tente novamente.";
+  }
+  function nomeMarcaAtual() {
+    return texto(marca.nomeMarca) || texto(eu && eu.nomeMarca) || (ehAdmin ? "Max Streaming" : "Minha marca");
+  }
+  function meuEstado() { return ehAdmin ? "ativo" : L.estadoRevendedor(eu); }
+  function podeOperar() { return ehAdmin || meuEstado() === "ativo"; }
+
+  /* ---------------- Firebase REST (padrão do painel de entregas) ---------------- */
+  function docsBase() {
+    return "https://firestore.googleapis.com/v1/projects/" +
+      encodeURIComponent(CONFIG.projectId) + "/databases/(default)/documents";
+  }
+  function docName(colecao, id) {
+    return "projects/" + CONFIG.projectId + "/databases/(default)/documents/" + colecao + "/" + id;
+  }
+  function encodeValue(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (typeof v === "boolean") return { booleanValue: v };
+    if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (Array.isArray(v)) return { arrayValue: { values: v.map(encodeValue) } };
+    if (typeof v === "object") return { mapValue: { fields: encodeFields(v) } };
+    return { stringValue: String(v) };
+  }
+  function encodeFields(obj) {
+    var out = {};
+    Object.keys(obj).forEach(function (k) { out[k] = encodeValue(obj[k]); });
+    return out;
+  }
+  function decodeValue(v) {
+    if (!v || typeof v !== "object") return null;
+    if ("stringValue" in v) return v.stringValue;
+    if ("integerValue" in v) return parseInt(v.integerValue, 10);
+    if ("doubleValue" in v) return v.doubleValue;
+    if ("booleanValue" in v) return v.booleanValue;
+    if ("nullValue" in v) return null;
+    if ("timestampValue" in v) return v.timestampValue;
+    if ("arrayValue" in v) return (v.arrayValue.values || []).map(decodeValue);
+    if ("mapValue" in v) return decodeFields(v.mapValue.fields || {});
+    return null;
+  }
+  function decodeFields(fields) {
+    var out = {};
+    Object.keys(fields || {}).forEach(function (k) { out[k] = decodeValue(fields[k]); });
+    return out;
+  }
+  function parseDoc(doc) {
+    var dados = decodeFields(doc.fields);
+    dados.id = (doc.name || "").split("/").pop() || "";
+    dados._updateTime = doc.updateTime || null;
+    return dados;
+  }
+  function httpJson(method, url, body, token) {
+    return fetch(url, {
+      method: method,
+      headers: Object.assign({ "Content-Type": "application/json" },
+        token ? { Authorization: "Bearer " + token } : {}),
+      body: body == null ? undefined : JSON.stringify(body)
+    }).then(function (resp) {
+      return resp.text().then(function (txt) {
+        var json = {};
+        try { json = txt ? JSON.parse(txt) : {}; } catch (e) {}
+        if (!resp.ok) {
+          var detalhe = (json.error && json.error.message) || ("HTTP " + resp.status);
+          var err = new Error(detalhe); err.status = resp.status; throw err;
+        }
+        return json;
+      });
+    });
+  }
+  function salvarSessao() {
+    try {
+      if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      else localStorage.removeItem(SESSION_KEY);
+    } catch (e) {}
+  }
+  function tokenFresco() {
+    if (!session) return Promise.reject(new Error("Sessão expirada. Entre de novo."));
+    if (session.idToken && Date.now() < session.expiresAt - 5 * 60 * 1000)
+      return Promise.resolve(session.idToken);
+    return httpJson("POST",
+      "https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(CONFIG.apiKey),
+      { grant_type: "refresh_token", refresh_token: session.refreshToken }
+    ).then(function (r) {
+      session.idToken = r.id_token;
+      if (r.refresh_token) session.refreshToken = r.refresh_token;
+      session.expiresAt = Date.now() + num(r.expires_in, 3600) * 1000;
+      salvarSessao();
+      return session.idToken;
+    });
+  }
+  function fs(method, caminho, body) {
+    return tokenFresco().then(function (token) {
+      return httpJson(method, docsBase() + caminho, body, token);
+    });
+  }
+  function getDoc(colecao, id) {
+    return fs("GET", "/" + colecao + "/" + encodeURIComponent(id))
+      .then(parseDoc)
+      .catch(function (e) { if (e.status === 404) return null; throw e; });
+  }
+  function createDoc(colecao, id, fields) {
+    return fs("POST", "/" + colecao + "?documentId=" + encodeURIComponent(id),
+      { fields: encodeFields(fields) }).then(parseDoc);
+  }
+  function updateDoc(colecao, id, fields) {
+    var mask = Object.keys(fields).map(function (k) {
+      return "updateMask.fieldPaths=" + encodeURIComponent(k);
+    }).join("&");
+    return fs("PATCH", "/" + colecao + "/" + encodeURIComponent(id) + "?" + mask,
+      { fields: encodeFields(fields) }).then(parseDoc);
+  }
+  function deleteDoc(colecao, id) {
+    return fs("DELETE", "/" + colecao + "/" + encodeURIComponent(id))
+      .catch(function (e) { if (e.status !== 404) throw e; });
+  }
+  function queryEquals(colecao, campo, valor, limite) {
+    var corpo = { structuredQuery: {
+      from: [{ collectionId: colecao }],
+      where: { fieldFilter: { field: { fieldPath: campo }, op: "EQUAL", value: { stringValue: valor } } },
+      limit: limite || 500
+    } };
+    return fs("POST", ":runQuery", corpo).then(function (linhas) {
+      return (Array.isArray(linhas) ? linhas : [])
+        .filter(function (l) { return l && l.document; })
+        .map(function (l) { return parseDoc(l.document); });
+    });
+  }
+  function listCollection(colecao, limite) {
+    var out = [];
+    function pagina(token) {
+      var caminho = "/" + colecao + "?pageSize=" + Math.min(300, limite - out.length) +
+        (token ? "&pageToken=" + encodeURIComponent(token) : "");
+      return fs("GET", caminho).then(function (r) {
+        (r.documents || []).forEach(function (d) { out.push(parseDoc(d)); });
+        if (r.nextPageToken && out.length < limite) return pagina(r.nextPageToken);
+        return out;
+      });
+    }
+    return pagina(null);
+  }
+  /* Batch atômico (commit): ou grava tudo, ou nada. É assim que o
+     cliente e o débito de créditos entram juntos — as regras conferem
+     com getAfter que o saldo caiu exatamente o custo. */
+  function commitWrites(writes) {
+    return fs("POST", ":commit", { writes: writes });
+  }
+  function writeUpdate(colecao, id, fields, opcoes) {
+    opcoes = opcoes || {};
+    var w = { update: { name: docName(colecao, id), fields: encodeFields(fields) } };
+    if (opcoes.mask) w.updateMask = { fieldPaths: opcoes.mask };
+    if (opcoes.precondition) w.currentDocument = opcoes.precondition;
+    return w;
+  }
+  function auth(action, email, senha) {
+    return httpJson("POST",
+      "https://identitytoolkit.googleapis.com/v1/accounts:" + action +
+        "?key=" + encodeURIComponent(CONFIG.apiKey),
+      { email: email.trim(), password: senha, returnSecureToken: true }
+    ).then(function (r) {
+      return { uid: r.localId, email: r.email || email.trim(), idToken: r.idToken,
+        refreshToken: r.refreshToken, expiresAt: Date.now() + num(r.expiresIn, 3600) * 1000 };
+    });
+  }
+
+  /* ---------------- demonstração (dados fictícios, sem rede) ---------------- */
+  function svgDemo(textoSvg, cor1, cor2) {
+    var svg = "<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360'>" +
+      "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>" +
+      "<stop offset='0' stop-color='" + cor1 + "'/><stop offset='1' stop-color='" + cor2 + "'/>" +
+      "</linearGradient></defs><rect width='640' height='360' fill='url(#g)'/>" +
+      "<text x='50%' y='54%' font-family='sans-serif' font-size='44' font-weight='bold' " +
+      "fill='white' text-anchor='middle'>" + textoSvg + "</text></svg>";
+    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+  }
+  var demoDados = null;
+  function montarDemo() {
+    var agora = Date.now();
+    demoDados = {
+      revendedores: [
+        { id: "demo-rev-ana", nome: "Ana Exemplo", email: "ana@exemplo.com", nomeMarca: "Stream da Ana",
+          creditos: 12, vencimentoMillis: agora + 20 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
+        { id: "demo-rev-bruno", nome: "Bruno Exemplo", email: "bruno@exemplo.com", nomeMarca: "Bruno Play",
+          creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: agora - 1 * L.DIA },
+        { id: "demo-rev-carla", nome: "Carla Exemplo", email: "carla@exemplo.com", nomeMarca: "Carla TV",
+          creditos: 3, vencimentoMillis: agora - 2 * L.DIA, ativo: true, createdAtMillis: agora - 90 * L.DIA }
+      ],
+      clientes: [
+        { id: "A1B2C3D4E5F6", mac: "A1:B2:C3:D4:E5:F6", revendedorId: "demo-rev-ana",
+          nomeCliente: "Cliente Um (fictício)", nomePlaylist: "Lista Principal",
+          urlM3u: "https://exemplo.com/lista.m3u", licencaVencimentoMillis: agora + 25 * L.DIA,
+          ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA },
+        { id: "112233445566", mac: "11:22:33:44:55:66", revendedorId: "demo-rev-ana",
+          nomeCliente: "Cliente Dois (fictício)", nomePlaylist: "Lista Filmes",
+          urlM3u: "https://exemplo.com/filmes.m3u", licencaVencimentoMillis: agora - 1 * L.DIA,
+          ativo: true, createdAtMillis: agora - 31 * L.DIA, updatedAtMillis: agora - 31 * L.DIA },
+        { id: "FFEEDDCCBBAA", mac: "FF:EE:DD:CC:BB:AA", revendedorId: "demo-adm",
+          nomeCliente: "Cliente Avulso (fictício)", nomePlaylist: "Max Streaming",
+          urlM3u: "https://exemplo.com/avulso.m3u", licencaVencimentoMillis: agora + 300 * L.DIA,
+          ativo: true, createdAtMillis: agora - 65 * L.DIA, updatedAtMillis: agora - 65 * L.DIA }
+      ],
+      marcaRev: { nomeMarca: "Stream da Ana", logoDataUrl: svgDemo("Stream da Ana", "#22c8ff", "#8b5cff"),
+        backgroundDataUrl: svgDemo("", "#0d0d24", "#8b5cff"), qrDataUrl: "", updatedAtMillis: agora },
+      marcaAdm: { nomeMarca: "Max Streaming", logoDataUrl: svgDemo("Max Streaming", "#8b5cff", "#ff4fd8"),
+        backgroundDataUrl: "", qrDataUrl: "", updatedAtMillis: agora },
+      config: { custoCadastro: 1, custoRenovacao: 1 }
+    };
+  }
+  function aplicarDemo() {
+    ehAdmin = demoPapel === "adm";
+    session = { uid: ehAdmin ? "demo-adm" : "demo-rev-ana",
+      email: ehAdmin ? "adm@exemplo.com" : "ana@exemplo.com" };
+    eu = ehAdmin ? null : demoDados.revendedores[0];
+    marca = ehAdmin ? demoDados.marcaAdm : demoDados.marcaRev;
+    config = demoDados.config;
+    revendedores = demoDados.revendedores;
+    clientes = demoDados.clientes.filter(function (c) { return c.revendedorId === session.uid; });
+    view = ehAdmin ? "revendedores" : "usuarios";
+    editandoId = null; selecionados = {};
+  }
+
+  /* ---------------- carga de dados ---------------- */
+  function carregarTudo() {
+    if (demo) { aplicarDemo(); render(); return Promise.resolve(); }
+    carregando = true; render();
+    return getDoc("admins", session.uid).then(function (adm) {
+      ehAdmin = !!adm;
+      return Promise.all([
+        getDoc("streaming_revendedores", session.uid),
+        getDoc("streaming_marcas", session.uid),
+        getDoc("streaming_config", "sistema"),
+        queryEquals("streaming_clientes", "revendedorId", session.uid, 500),
+        ehAdmin ? listCollection("streaming_revendedores", 500) : Promise.resolve([])
+      ]);
+    }).then(function (r) {
+      eu = r[0]; marca = r[1] || {};
+      if (r[2]) config = { custoCadastro: num(r[2].custoCadastro, 1),
+                           custoRenovacao: num(r[2].custoRenovacao, 1) };
+      clientes = r[3].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
+      revendedores = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
+      if (ehAdmin && view === "usuarios") view = "revendedores";
+      if (!ehAdmin && (view === "revendedores" || view === "config")) view = "usuarios";
+    }).catch(function (e) {
+      alert(erroAmigavel(e));
+    }).then(function () { carregando = false; render(); });
+  }
+  function sair() {
+    if (demo) { location.search = ""; return; }
+    session = null; salvarSessao();
+    ehAdmin = false; eu = null; marca = {}; clientes = []; revendedores = [];
+    render();
+  }
+
+  /* ---------------- imagem comprimida (padrão do painel de entregas) ---------------- */
+  function comprimirImagem(file, maxPx, maxBytes, preferirPng) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var escala = Math.min(1, maxPx / Math.max(img.width, img.height));
+        var canvas = document.createElement("canvas");
+        function desenhar(fator, fundoBranco) {
+          canvas.width = Math.max(1, Math.round(img.width * escala * fator));
+          canvas.height = Math.max(1, Math.round(img.height * escala * fator));
+          var ctx = canvas.getContext("2d");
+          if (fundoBranco) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        }
+        var fator = 1;
+        for (var tentativa = 0; tentativa < 9; tentativa++) {
+          if (preferirPng) {
+            desenhar(fator, false);
+            var png = canvas.toDataURL("image/png");
+            if ((png.length - 22) * 3 / 4 <= maxBytes) return resolve(png);
+          }
+          desenhar(fator, true);
+          var qualidades = [0.85, 0.75, 0.65, 0.55, 0.45, 0.36];
+          for (var i = 0; i < qualidades.length; i++) {
+            var jpg = canvas.toDataURL("image/jpeg", qualidades[i]);
+            if ((jpg.length - 23) * 3 / 4 <= maxBytes) return resolve(jpg);
+          }
+          fator *= 0.75;
+        }
+        reject(new Error("Não foi possível comprimir essa imagem. Tente outra."));
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("Não foi possível ler essa imagem.")); };
+      img.src = url;
+    });
+  }
+
+  /* ---------------- telas ---------------- */
+  function render() {
+    if (!session) return renderLogin();
+    if (!demo && !ehAdmin && !eu && !carregando) return renderCompletarCadastro();
+    var itens = ehAdmin
+      ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"],
+         ["personalizacao", "Minha marca"], ["config", "Custos em créditos"], ["conta", "Conta"]]
+      : [["usuarios", "Meus usuários"], ["personalizacao", "Personalização"], ["conta", "Conta"]];
+    var estado = meuEstado();
+    var rodape = ehAdmin
+      ? "Administrador<br>" + esc(session.email)
+      : "Créditos: <b>" + num(eu && eu.creditos) + "</b><br>Vencimento do painel: " +
+        (eu && eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) +
+          " (" + L.diasRestantes(eu.vencimentoMillis) + " dias)" : "—") +
+        "<br>" + esc(session.email);
+    var aviso = "";
+    if (demo) aviso += '<div class="aviso">Demonstração com dados fictícios — nada é gravado no servidor. ' +
+      '<button class="btn" id="demo-trocar">Ver como ' + (ehAdmin ? "revendedor" : "ADM") + "</button></div>";
+    if (!ehAdmin && estado === "pendente")
+      aviso += '<div class="aviso aviso-erro"><b>Cadastro pendente de aprovação.</b> ' +
+        "O administrador ainda não ativou seu painel. Você já pode deixar sua marca pronta em Personalização.</div>";
+    if (!ehAdmin && estado === "vencido")
+      aviso += '<div class="aviso aviso-erro"><b>Seu painel venceu</b> em ' + dataLabel(eu.vencimentoMillis) +
+        ". Cadastros e renovações estão pausados até o administrador renovar seu acesso. " +
+        "Seus usuários e dados continuam aqui.</div>";
+    $("app").innerHTML =
+      '<div class="layout"><aside class="menu">' +
+        '<div class="marca-nome">' + esc(nomeMarcaAtual()) + "</div>" +
+        '<div class="sub">' + (ehAdmin ? "Painel do administrador" : "Painel do revendedor") + "</div>" +
+        "<nav>" + itens.map(function (it) {
+          return '<button class="item' + (view === it[0] ? " ativo" : "") +
+            '" data-view="' + it[0] + '">' + it[1] + "</button>";
+        }).join("") +
+        '<button class="item" id="btn-sair">Sair</button></nav>' +
+        '<div class="rodape">' + rodape + "</div>" +
+      '</aside><main class="conteudo">' + aviso +
+        (carregando ? '<div class="card">Carregando…</div>' : conteudoView()) +
+      "</main></div>";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-view]"), function (b) {
+      b.onclick = function () { view = b.getAttribute("data-view"); editandoId = null; render(); };
+    });
+    $("btn-sair").onclick = sair;
+    var trocar = $("demo-trocar");
+    if (trocar) trocar.onclick = function () {
+      demoPapel = ehAdmin ? "revendedor" : "adm"; aplicarDemo(); render();
+    };
+    ligarView();
+  }
+  function conteudoView() {
+    if (view === "revendedores") return viewRevendedores();
+    if (view === "personalizacao") return viewPersonalizacao();
+    if (view === "config") return viewConfig();
+    if (view === "conta") return viewConta();
+    return viewUsuarios();
+  }
+  function ligarView() {
+    if (view === "revendedores") ligarRevendedores();
+    else if (view === "personalizacao") ligarPersonalizacao();
+    else if (view === "config") ligarConfig();
+    else if (view === "conta") ligarConta();
+    else ligarUsuarios();
+  }
+
+  function renderLogin() {
+    $("app").innerHTML =
+      '<div class="login-box"><div class="logo-login">Max Streaming</div>' +
+      '<p class="muted" style="text-align:center">Painel de revendedores</p>' +
+      '<div class="card"><div class="abas">' +
+        '<button class="btn btn-primario" id="aba-entrar">Entrar</button>' +
+        '<button class="btn" id="aba-cadastrar">Criar conta de revendedor</button></div>' +
+      '<div id="login-form"></div></div>' +
+      '<button class="btn btn-bloco" id="btn-demo">Ver demonstração (dados fictícios)</button></div>';
+    function formEntrar() {
+      $("aba-entrar").className = "btn btn-primario"; $("aba-cadastrar").className = "btn";
+      $("login-form").innerHTML =
+        '<label>E-mail</label><input id="li-email" type="email" autocomplete="username">' +
+        '<label>Senha</label><input id="li-senha" type="password" autocomplete="current-password">' +
+        '<button class="btn btn-primario btn-bloco" id="li-btn">Entrar</button>';
+      $("li-btn").onclick = function () {
+        auth("signInWithPassword", $("li-email").value, $("li-senha").value)
+          .then(function (s) { session = s; salvarSessao(); return carregarTudo(); })
+          .catch(function (e) { alert(erroAmigavel(e)); });
+      };
+    }
+    function formCadastrar() {
+      $("aba-cadastrar").className = "btn btn-primario"; $("aba-entrar").className = "btn";
+      $("login-form").innerHTML =
+        '<label>Seu nome</label><input id="ca-nome" autocomplete="name">' +
+        '<label>Nome da sua marca</label><input id="ca-marca" placeholder="Ex.: Minha TV">' +
+        '<label>E-mail</label><input id="ca-email" type="email" autocomplete="username">' +
+        '<label>Senha (mínimo 6 caracteres)</label><input id="ca-senha" type="password" autocomplete="new-password">' +
+        '<p class="muted small">A conta nasce <b>pendente</b>: o administrador ativa seu painel, ' +
+        "define o vencimento e coloca seus créditos.</p>" +
+        '<button class="btn btn-primario btn-bloco" id="ca-btn">Criar conta</button>';
+      $("ca-btn").onclick = function () {
+        var nome = texto($("ca-nome").value), nomeMarca = texto($("ca-marca").value);
+        if (!nome) return alert("Informe seu nome.");
+        auth("signUp", $("ca-email").value, $("ca-senha").value)
+          .then(function (s) {
+            session = s; salvarSessao();
+            return createDoc("streaming_revendedores", s.uid, {
+              nome: nome, email: s.email, nomeMarca: nomeMarca,
+              creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
+            });
+          })
+          .then(function () { toast("Conta criada! Aguarde a aprovação do administrador."); return carregarTudo(); })
+          .catch(function (e) { alert(erroAmigavel(e)); });
+      };
+    }
+    $("aba-entrar").onclick = formEntrar;
+    $("aba-cadastrar").onclick = formCadastrar;
+    $("btn-demo").onclick = function () { location.search = "?demo=1"; };
+    formEntrar();
+  }
+
+  function renderCompletarCadastro() {
+    $("app").innerHTML =
+      '<div class="login-box"><div class="logo-login">Max Streaming</div>' +
+      '<div class="card"><h2>Completar cadastro de revendedor</h2>' +
+      '<p class="muted small">Você entrou com ' + esc(session.email) +
+      ", mas ainda não tem cadastro de revendedor. Complete abaixo — a conta nasce pendente de aprovação.</p>" +
+      '<label>Seu nome</label><input id="cc-nome">' +
+      '<label>Nome da sua marca</label><input id="cc-marca">' +
+      '<button class="btn btn-primario btn-bloco" id="cc-btn">Criar cadastro pendente</button>' +
+      '<button class="btn btn-bloco" id="cc-sair">Sair</button></div></div>';
+    $("cc-sair").onclick = sair;
+    $("cc-btn").onclick = function () {
+      var nome = texto($("cc-nome").value);
+      if (!nome) return alert("Informe seu nome.");
+      createDoc("streaming_revendedores", session.uid, {
+        nome: nome, email: session.email, nomeMarca: texto($("cc-marca").value),
+        creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
+      }).then(function () { return carregarTudo(); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+  }
+
+  /* ---------------- Meus usuários / Meus clientes ---------------- */
+  function pillLicenca(c) {
+    var e = L.licencaEstado(c);
+    if (e === "ativa") return '<span class="pill pill-verde">Ativa · ' +
+      L.diasRestantes(c.licencaVencimentoMillis) + " dias</span>";
+    if (e === "vencida") return '<span class="pill pill-vermelho">Vencida</span>';
+    return '<span class="pill pill-amarelo">Desativada</span>';
+  }
+  function viewUsuarios() {
+    var custoCad = L.custoOperacao("cadastro", config, ehAdmin);
+    var stats = '<div class="stats">' +
+      '<div class="stat"><div class="valor">' + clientes.length + '</div><div class="rotulo">Usuários</div></div>' +
+      '<div class="stat"><div class="valor">' +
+        clientes.filter(function (c) { return L.licencaEstado(c) === "ativa"; }).length +
+        '</div><div class="rotulo">Licenças ativas</div></div>' +
+      (ehAdmin ? "" :
+        '<div class="stat"><div class="valor">' + num(eu && eu.creditos) +
+        '</div><div class="rotulo">Créditos</div></div>' +
+        '<div class="stat"><div class="valor">' + (eu && eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) : "—") +
+        '</div><div class="rotulo">Vencimento do painel</div></div>') +
+      "</div>";
+    return "<h1>" + (ehAdmin ? "Meus clientes avulsos" : "Meus usuários") + "</h1>" + stats +
+      '<div class="card"><div class="row">' +
+        '<div class="grow"><input id="busca-clientes" placeholder="Buscar por MAC ou nome…" value="' +
+          esc(buscaClientes) + '"></div>' +
+        '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
+          ">+ Adicionar usuário" + (ehAdmin ? "" : " (" + custoCad + " crédito" + (custoCad === 1 ? "" : "s") + ")") + "</button>" +
+        '<button class="btn btn-perigo" id="btn-excluir-sel">Excluir selecionados</button>' +
+      "</div>" +
+      (podeOperar() ? "" : '<p class="muted small">Cadastro pausado: painel ' + meuEstado() + ".</p>") +
+      '<div id="form-cliente"></div><div id="lista-clientes" style="margin-top:1rem"></div></div>';
+  }
+  function clientesFiltrados() {
+    var q = buscaClientes.trim().toLowerCase(), qMac = L.macId(buscaClientes);
+    return clientes.filter(function (c) {
+      if (!q) return true;
+      return texto(c.nomeCliente).toLowerCase().indexOf(q) >= 0 ||
+        (qMac && c.id.indexOf(qMac) >= 0) ||
+        texto(c.nomePlaylist).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function renderListaClientes() {
+    var lista = clientesFiltrados();
+    var custoRen = L.custoOperacao("renovacao", config, ehAdmin);
+    $("lista-clientes").innerHTML = lista.length ? lista.map(function (c) {
+      return '<div class="item-lista"><div class="row">' +
+        '<input type="checkbox" class="check sel-cliente" data-id="' + c.id + '"' +
+          (selecionados[c.id] ? " checked" : "") + ">" +
+        '<span class="titulo">' + esc(c.nomeCliente || "(sem nome)") + "</span>" + pillLicenca(c) +
+        '<span class="mono muted">' + esc(c.mac) + "</span></div>" +
+        '<div class="small muted">Playlist: ' + esc(c.nomePlaylist || "—") +
+        " · Licença até " + dataLabel(c.licencaVencimentoMillis) + "</div>" +
+        '<div class="url">' + esc(c.urlM3u) + "</div>" +
+        '<div class="row" style="margin-top:.5rem">' +
+          '<button class="btn" data-editar="' + c.id + '">Editar</button>' +
+          '<button class="btn btn-verde" data-renovar30="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
+            ">Renovar +30 dias" + (ehAdmin ? "" : " (" + custoRen + " cr.)") + "</button>" +
+          '<button class="btn btn-verde" data-renovar365="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
+            ">Renovar +365 dias" + (ehAdmin ? "" : " (" + custoRen + " cr.)") + "</button>" +
+          '<button class="btn btn-perigo" data-excluir="' + c.id + '">Excluir</button>' +
+        "</div></div>";
+    }).join("") : '<p class="muted">Nenhum usuário encontrado.</p>';
+    Array.prototype.forEach.call(document.querySelectorAll(".sel-cliente"), function (cb) {
+      cb.onchange = function () {
+        if (cb.checked) selecionados[cb.getAttribute("data-id")] = true;
+        else delete selecionados[cb.getAttribute("data-id")];
+      };
+    });
+    function ligar(attr, fn) {
+      Array.prototype.forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
+        b.onclick = function () { fn(b.getAttribute(attr)); };
+      });
+    }
+    ligar("data-editar", function (id) { editandoId = id; renderFormCliente(); });
+    ligar("data-excluir", function (id) { excluirClientes([id]); });
+    ligar("data-renovar30", function (id) { renovarCliente(id, 30); });
+    ligar("data-renovar365", function (id) { renovarCliente(id, 365); });
+  }
+  function clientePorId(id) {
+    return clientes.filter(function (c) { return c.id === id; })[0] || null;
+  }
+  function renderFormCliente() {
+    var box = $("form-cliente");
+    if (editandoId === null) { box.innerHTML = ""; return; }
+    var novo = editandoId === "";
+    var c = novo ? { mac: "", nomeCliente: "", nomePlaylist: "", urlM3u: "", ativo: true,
+                     licencaVencimentoMillis: Date.now() + (ehAdmin ? 365 : 30) * L.DIA }
+                 : clientePorId(editandoId);
+    if (!c) { editandoId = null; box.innerHTML = ""; return; }
+    var custoCad = L.custoOperacao("cadastro", config, ehAdmin);
+    box.innerHTML =
+      '<div class="item-lista" style="margin-top:1rem"><h2>' +
+        (novo ? "Adicionar usuário" : "Editar usuário") + "</h2>" +
+      '<div class="grid2">' +
+        '<div><label>MAC do aparelho</label><input id="f-mac" class="mono" placeholder="AA:BB:CC:DD:EE:FF" value="' +
+          esc(c.mac) + '"' + (novo ? "" : " disabled") + "></div>" +
+        '<div><label>Nome do cliente</label><input id="f-nome" maxlength="80" value="' + esc(c.nomeCliente) + '"></div>' +
+        '<div><label>Nome da playlist</label><input id="f-playlist" maxlength="80" value="' + esc(c.nomePlaylist) + '"></div>' +
+        '<div><label>URL M3U</label><input id="f-url" value="' + esc(c.urlM3u) + '"></div>' +
+      "</div>" +
+      '<div class="grid3">' +
+        '<div><label>Licença (dias a partir de hoje)</label><input id="f-dias" type="number" min="1" max="3650" value="' +
+          (novo ? (ehAdmin ? 365 : 30) : "") + '" placeholder="ex.: 30"></div>' +
+        '<div><label>Ou licença até (data)</label><input id="f-data" type="date" value="' +
+          dataInput(c.licencaVencimentoMillis) + '"></div>' +
+        '<div><label>Usuário ativo</label><select id="f-ativo">' +
+          '<option value="1"' + (c.ativo ? " selected" : "") + ">Sim</option>" +
+          '<option value="0"' + (c.ativo ? "" : " selected") + ">Não</option></select></div>" +
+      "</div>" +
+      '<p class="muted small" id="f-custo"></p>' +
+      '<div class="row"><button class="btn btn-primario" id="f-salvar">Salvar</button>' +
+      '<button class="btn" id="f-cancelar">Cancelar</button></div></div>';
+    function licencaEscolhida() {
+      var dias = parseInt($("f-dias").value, 10);
+      if (novo && dias > 0) return Date.now() + dias * L.DIA;
+      if (!novo && dias > 0) return L.renovacaoMillis(c.licencaVencimentoMillis, dias);
+      var data = $("f-data").value;
+      if (data) { var t = new Date(data + "T23:59:59").getTime(); if (isFinite(t)) return t; }
+      return c.licencaVencimentoMillis;
+    }
+    function atualizarCusto() {
+      var el = $("f-custo");
+      if (ehAdmin) { el.textContent = "Administrador não consome créditos."; return; }
+      var custo = novo ? custoCad
+        : (L.edicaoEhRenovacao(c.licencaVencimentoMillis, licencaEscolhida())
+            ? L.custoOperacao("renovacao", config, false) : 0);
+      el.textContent = custo === 0
+        ? "Esta edição não consome créditos."
+        : "Custo: " + custo + " crédito(s). Seu saldo: " + num(eu && eu.creditos) +
+          (L.podePagar(num(eu && eu.creditos), custo) ? "." : " — SALDO INSUFICIENTE.");
+    }
+    ["f-dias", "f-data"].forEach(function (id) { $(id).oninput = atualizarCusto; });
+    atualizarCusto();
+    if (novo) $("f-mac").oninput = function () {
+      var pos = this.selectionStart;
+      this.value = L.formatarMac(this.value);
+      try { this.setSelectionRange(pos, pos); } catch (e) {}
+    };
+    $("f-cancelar").onclick = function () { editandoId = null; renderFormCliente(); };
+    $("f-salvar").onclick = function () {
+      var dados = {
+        mac: L.formatarMac($("f-mac").value),
+        nomeCliente: texto($("f-nome").value),
+        nomePlaylist: texto($("f-playlist").value),
+        urlM3u: texto($("f-url").value),
+        licencaVencimentoMillis: licencaEscolhida(),
+        ativo: $("f-ativo").value === "1"
+      };
+      var erros = L.validarCliente(dados);
+      if (erros.length) return alert(erros.join("\n"));
+      salvarCliente(novo ? null : c, dados);
+    };
+  }
+  function ligarUsuarios() {
+    renderListaClientes();
+    renderFormCliente();
+    $("busca-clientes").oninput = function () { buscaClientes = this.value; renderListaClientes(); };
+    $("btn-novo-cliente").onclick = function () { editandoId = ""; renderFormCliente(); };
+    $("btn-excluir-sel").onclick = function () {
+      var ids = Object.keys(selecionados);
+      if (!ids.length) return alert("Selecione pelo menos um usuário.");
+      excluirClientes(ids);
+    };
+  }
+
+  /* -------- operações de cliente (demo local ou Firestore) -------- */
+  function confirmarCusto(tipo) {
+    var custo = L.custoOperacao(tipo, config, ehAdmin);
+    if (ehAdmin) return custo;
+    if (!podeOperar()) { alert("Seu painel está " + meuEstado() + ": cadastro/renovação pausados."); return -1; }
+    if (!L.podePagar(num(eu && eu.creditos), custo)) {
+      alert("Saldo insuficiente: esta operação custa " + custo +
+        " crédito(s) e seu saldo é " + num(eu && eu.creditos) + ". Peça créditos ao administrador.");
+      return -1;
+    }
+    if (!confirm("Confirmar? Serão debitados " + custo + " crédito(s). Saldo atual: " +
+        num(eu.creditos) + " → " + (num(eu.creditos) - custo) + ".")) return -1;
+    return custo;
+  }
+  /* Batch cliente + débito + marcador (regras conferem com getAfter). */
+  function batchComDebito(clienteWrite, tipo, custo) {
+    var novoSaldo = L.aplicarDebito(num(eu.creditos), custo);
+    var writes = [clienteWrite,
+      writeUpdate("streaming_revendedores", session.uid, { creditos: novoSaldo },
+        { mask: ["creditos"],
+          precondition: eu._updateTime ? { updateTime: eu._updateTime } : { exists: true } }),
+      writeUpdate("streaming_debito_marcador", session.uid,
+        { macId: clienteWrite.update.name.split("/").pop(), tipo: tipo, updatedAtMillis: Date.now() })];
+    return commitWrites(writes);
+  }
+  function camposCliente(c) {
+    return { mac: c.mac, revendedorId: c.revendedorId, nomeCliente: c.nomeCliente,
+      nomePlaylist: c.nomePlaylist, urlM3u: c.urlM3u,
+      licencaVencimentoMillis: c.licencaVencimentoMillis, ativo: c.ativo,
+      createdAtMillis: c.createdAtMillis, updatedAtMillis: c.updatedAtMillis };
+  }
+  function salvarCliente(existente, dados) {
+    var agora = Date.now();
+    if (!existente) { /* cadastro */
+      var custo = confirmarCusto("cadastro");
+      if (custo < 0) return;
+      var novo = Object.assign({}, dados, { id: L.macId(dados.mac), revendedorId: session.uid,
+        createdAtMillis: agora, updatedAtMillis: agora });
+      if (demo) {
+        if (demoDados.clientes.some(function (c) { return c.id === novo.id; }))
+          return alert("Este MAC já está cadastrado na demonstração.");
+        demoDados.clientes.unshift(novo);
+        if (!ehAdmin) eu.creditos = L.aplicarDebito(eu.creditos, custo);
+        editandoId = null; aplicarDemo(); view = "usuarios"; render();
+        return toast("Usuário cadastrado (demonstração).");
+      }
+      var promessa = ehAdmin
+        ? createDoc("streaming_clientes", novo.id, camposCliente(novo))
+        : batchComDebito(writeUpdate("streaming_clientes", novo.id, camposCliente(novo),
+            { precondition: { exists: false } }), "cadastro", custo);
+      promessa.then(function () {
+        editandoId = null; toast("Usuário cadastrado."); return carregarTudo();
+      }).catch(function (e) { alert(erroAmigavel(e)); });
+      return;
+    }
+    /* edição (com ou sem renovação) */
+    var ehRenovacao = !ehAdmin &&
+      L.edicaoEhRenovacao(existente.licencaVencimentoMillis, dados.licencaVencimentoMillis);
+    var custoEd = ehRenovacao ? confirmarCusto("renovacao") : 0;
+    if (custoEd < 0) return;
+    var atualizado = Object.assign({}, existente, dados, { updatedAtMillis: agora });
+    if (demo) {
+      Object.assign(existente, dados, { updatedAtMillis: agora });
+      if (ehRenovacao) eu.creditos = L.aplicarDebito(eu.creditos, custoEd);
+      editandoId = null; aplicarDemo(); view = "usuarios"; render();
+      return toast("Usuário salvo (demonstração).");
+    }
+    var promessaEd = ehRenovacao
+      ? batchComDebito(writeUpdate("streaming_clientes", existente.id, camposCliente(atualizado),
+          { precondition: existente._updateTime ? { updateTime: existente._updateTime } : { exists: true } }),
+          "renovacao", custoEd)
+      : updateDoc("streaming_clientes", existente.id, {
+          nomeCliente: dados.nomeCliente, nomePlaylist: dados.nomePlaylist, urlM3u: dados.urlM3u,
+          licencaVencimentoMillis: dados.licencaVencimentoMillis, ativo: dados.ativo,
+          updatedAtMillis: agora });
+    promessaEd.then(function () {
+      editandoId = null; toast("Usuário salvo."); return carregarTudo();
+    }).catch(function (e) { alert(erroAmigavel(e)); });
+  }
+  function renovarCliente(id, dias) {
+    var c = clientePorId(id);
+    if (!c) return;
+    var custo = confirmarCusto("renovacao");
+    if (custo < 0) return;
+    var novaLicenca = L.renovacaoMillis(c.licencaVencimentoMillis, dias);
+    if (demo) {
+      c.licencaVencimentoMillis = novaLicenca; c.ativo = true; c.updatedAtMillis = Date.now();
+      if (!ehAdmin) eu.creditos = L.aplicarDebito(eu.creditos, custo);
+      aplicarDemo(); view = "usuarios"; render();
+      return toast("Licença renovada até " + dataLabel(novaLicenca) + " (demonstração).");
+    }
+    var atualizado = Object.assign({}, c, { licencaVencimentoMillis: novaLicenca,
+      ativo: true, updatedAtMillis: Date.now() });
+    var promessa = ehAdmin
+      ? updateDoc("streaming_clientes", id, { licencaVencimentoMillis: novaLicenca,
+          ativo: true, updatedAtMillis: atualizado.updatedAtMillis })
+      : batchComDebito(writeUpdate("streaming_clientes", id, camposCliente(atualizado),
+          { precondition: c._updateTime ? { updateTime: c._updateTime } : { exists: true } }),
+          "renovacao", custo);
+    promessa.then(function () {
+      toast("Licença renovada até " + dataLabel(novaLicenca) + "."); return carregarTudo();
+    }).catch(function (e) { alert(erroAmigavel(e)); });
+  }
+  function excluirClientes(ids) {
+    if (!confirm("Excluir " + ids.length + " usuário(s)? " +
+        (ehAdmin ? "" : "Créditos já gastos NÃO são devolvidos. ") +
+        "O aparelho perde o acesso na hora.")) return;
+    if (demo) {
+      demoDados.clientes = demoDados.clientes.filter(function (c) { return ids.indexOf(c.id) < 0; });
+      selecionados = {}; aplicarDemo(); view = "usuarios"; render();
+      return toast("Usuário(s) excluído(s) (demonstração).");
+    }
+    var writes = ids.map(function (id) {
+      return { delete: docName("streaming_clientes", id) };
+    });
+    commitWrites(writes).then(function () {
+      selecionados = {}; toast("Usuário(s) excluído(s)."); return carregarTudo();
+    }).catch(function (e) { alert(erroAmigavel(e)); });
+  }
+
+  /* ---------------- ADM: revendedores ---------------- */
+  function pillRevendedor(r) {
+    var e = L.estadoRevendedor(r);
+    if (e === "ativo") return '<span class="pill pill-verde">Ativo · ' +
+      L.diasRestantes(r.vencimentoMillis) + " dias</span>";
+    if (e === "vencido") return '<span class="pill pill-vermelho">Vencido</span>';
+    return '<span class="pill pill-amarelo">Pendente</span>';
+  }
+  function viewRevendedores() {
+    var pendentes = revendedores.filter(function (r) { return L.estadoRevendedor(r) === "pendente"; }).length;
+    return "<h1>Revendedores</h1>" +
+      '<div class="stats">' +
+      '<div class="stat"><div class="valor">' + revendedores.length + '</div><div class="rotulo">Revendedores</div></div>' +
+      '<div class="stat"><div class="valor">' + pendentes + '</div><div class="rotulo">Pendentes de aprovação</div></div>' +
+      '<div class="stat"><div class="valor">' +
+        revendedores.reduce(function (s, r) { return s + num(r.creditos); }, 0) +
+        '</div><div class="rotulo">Créditos em circulação</div></div></div>' +
+      '<div class="card"><input id="busca-rev" placeholder="Buscar por nome, marca ou e-mail…" value="' +
+        esc(buscaRevendedores) + '">' +
+      '<div id="lista-rev" style="margin-top:1rem"></div></div>';
+  }
+  function renderListaRevendedores() {
+    var q = buscaRevendedores.trim().toLowerCase();
+    var lista = revendedores.filter(function (r) {
+      return !q || [r.nome, r.nomeMarca, r.email].some(function (v) {
+        return texto(v).toLowerCase().indexOf(q) >= 0;
+      });
+    });
+    $("lista-rev").innerHTML = lista.length ? lista.map(function (r) {
+      return '<div class="item-lista"><div class="row"><span class="titulo">' + esc(r.nome) + "</span>" +
+        pillRevendedor(r) + '<span class="pill pill-azul">' + num(r.creditos) + " créditos</span></div>" +
+        '<div class="small muted">Marca: ' + esc(r.nomeMarca || "—") + " · " + esc(r.email) +
+        " · Vencimento: " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) : "—") +
+        " · Cadastro: " + dataLabel(r.createdAtMillis) + "</div>" +
+        '<div class="row" style="margin-top:.6rem">' +
+          '<button class="btn ' + (r.ativo ? "btn-perigo" : "btn-verde") + '" data-ativo="' + r.id + '">' +
+            (r.ativo ? "Desativar" : "Ativar") + "</button>" +
+          '<button class="btn" data-venc30="' + r.id + '">Vencimento +30 dias</button>' +
+          '<button class="btn" data-venc365="' + r.id + '">Vencimento +365 dias</button>' +
+          '<input type="date" id="venc-data-' + r.id + '" style="width:auto" value="' +
+            dataInput(r.vencimentoMillis) + '">' +
+          '<button class="btn" data-vencdata="' + r.id + '">Definir vencimento</button>' +
+        "</div>" +
+        '<div class="row" style="margin-top:.5rem">' +
+          '<input type="number" min="0" id="cred-qtd-' + r.id + '" placeholder="Qtd. de créditos" style="width:170px">' +
+          '<button class="btn btn-verde" data-cred-add="' + r.id + '">Adicionar</button>' +
+          '<button class="btn" data-cred-rem="' + r.id + '">Remover</button>' +
+          '<button class="btn" data-cred-def="' + r.id + '">Definir saldo</button>' +
+        "</div></div>";
+    }).join("") : '<p class="muted">Nenhum revendedor encontrado. Quem se cadastrar no painel aparece aqui como pendente.</p>';
+    function ligar(attr, fn) {
+      Array.prototype.forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
+        b.onclick = function () { fn(b.getAttribute(attr)); };
+      });
+    }
+    function rev(id) { return revendedores.filter(function (r) { return r.id === id; })[0]; }
+    ligar("data-ativo", function (id) {
+      var r = rev(id);
+      atualizarRevendedor(r, { ativo: !r.ativo },
+        r.ativo ? "Revendedor desativado." : "Revendedor ativado. Não esqueça créditos e vencimento.");
+    });
+    ligar("data-venc30", function (id) {
+      var r = rev(id);
+      atualizarRevendedor(r, { vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 30) },
+        "Vencimento atualizado.");
+    });
+    ligar("data-venc365", function (id) {
+      var r = rev(id);
+      atualizarRevendedor(r, { vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 365) },
+        "Vencimento atualizado.");
+    });
+    ligar("data-vencdata", function (id) {
+      var v = $("venc-data-" + id).value;
+      if (!v) return alert("Escolha a data de vencimento.");
+      atualizarRevendedor(rev(id), { vencimentoMillis: new Date(v + "T23:59:59").getTime() },
+        "Vencimento definido.");
+    });
+    function qtd(id) {
+      var n = parseInt($("cred-qtd-" + id).value, 10);
+      if (!isFinite(n) || n < 0) { alert("Informe a quantidade de créditos."); return null; }
+      return n;
+    }
+    ligar("data-cred-add", function (id) {
+      var n = qtd(id); if (n === null) return;
+      atualizarRevendedor(rev(id), { creditos: num(rev(id).creditos) + n }, "Créditos adicionados.");
+    });
+    ligar("data-cred-rem", function (id) {
+      var n = qtd(id); if (n === null) return;
+      atualizarRevendedor(rev(id), { creditos: Math.max(0, num(rev(id).creditos) - n) }, "Créditos removidos.");
+    });
+    ligar("data-cred-def", function (id) {
+      var n = qtd(id); if (n === null) return;
+      atualizarRevendedor(rev(id), { creditos: n }, "Saldo definido.");
+    });
+  }
+  function atualizarRevendedor(r, campos, msg) {
+    if (demo) {
+      Object.assign(r, campos);
+      aplicarDemo(); view = "revendedores"; render();
+      return toast(msg + " (demonstração)");
+    }
+    updateDoc("streaming_revendedores", r.id, campos)
+      .then(function () { toast(msg); return carregarTudo(); })
+      .catch(function (e) { alert(erroAmigavel(e)); });
+  }
+  function ligarRevendedores() {
+    renderListaRevendedores();
+    $("busca-rev").oninput = function () { buscaRevendedores = this.value; renderListaRevendedores(); };
+  }
+
+  /* ---------------- Personalização / Minha marca ---------------- */
+  var marcaEdit = null;
+  function campoImagem(id, rotulo, valor, dica) {
+    return '<div><label>' + rotulo + "</label>" +
+      (valor ? '<img class="foto-preview" id="' + id + '-preview" src="' + esc(valor) + '" alt="">'
+             : '<div class="foto-vazia" id="' + id + '-preview">Sem imagem</div>') +
+      '<div class="row" style="margin-top:.5rem">' +
+      '<input type="file" accept="image/*" id="' + id + '-arquivo" hidden>' +
+      '<button class="btn" id="' + id + '-escolher">' + (valor ? "Trocar" : "Enviar") + "</button>" +
+      '<button class="btn btn-perigo" id="' + id + '-remover"' + (valor ? "" : " hidden") + ">Remover</button></div>" +
+      '<p class="muted small">' + dica + "</p></div>";
+  }
+  function viewPersonalizacao() {
+    marcaEdit = { nomeMarca: nomeMarcaAtual() === "Minha marca" ? "" : nomeMarcaAtual(),
+      logoDataUrl: marca.logoDataUrl || "", backgroundDataUrl: marca.backgroundDataUrl || "",
+      qrDataUrl: marca.qrDataUrl || "" };
+    return "<h1>" + (ehAdmin ? "Minha marca" : "Personalização") + "</h1>" +
+      '<div class="card"><p class="muted small">É assim que o aplicativo aparece para os seus clientes: ' +
+      "nome da marca, logo, imagem de fundo e QR Code (por exemplo, o QR do seu Pix para renovação). " +
+      "As imagens são comprimidas automaticamente.</p>" +
+      '<label>Nome da marca</label><input id="m-nome" maxlength="80" value="' + esc(marcaEdit.nomeMarca) + '">' +
+      '<div class="grid3" style="margin-top:.5rem">' +
+        campoImagem("m-logo", "Logo", marcaEdit.logoDataUrl, "Quadrada de preferência. Até ~90 KB após compressão.") +
+        campoImagem("m-fundo", "Imagem de fundo", marcaEdit.backgroundDataUrl, "Tela inicial do app. Até ~200 KB após compressão.") +
+        campoImagem("m-qr", "QR Code", marcaEdit.qrDataUrl, "Ex.: QR do Pix. Até ~90 KB após compressão.") +
+      "</div>" +
+      '<button class="btn btn-primario btn-bloco" id="m-salvar">Salvar personalização</button></div>';
+  }
+  function ligarCampoImagem(id, campo, maxPx, maxBytes, png) {
+    var arquivo = $(id + "-arquivo");
+    $(id + "-escolher").onclick = function () { arquivo.click(); };
+    arquivo.onchange = function () {
+      if (!arquivo.files || !arquivo.files[0]) return;
+      toast("Preparando a imagem…");
+      comprimirImagem(arquivo.files[0], maxPx, maxBytes, png).then(function (dataUrl) {
+        marcaEdit[campo] = dataUrl;
+        var preview = $(id + "-preview");
+        var img = document.createElement("img");
+        img.className = "foto-preview"; img.id = id + "-preview"; img.src = dataUrl;
+        preview.replaceWith(img);
+        $(id + "-remover").hidden = false;
+        $(id + "-escolher").textContent = "Trocar";
+        toast("Imagem pronta. Salve para valer.");
+      }).catch(function (e) { alert(erroAmigavel(e)); });
+    };
+    $(id + "-remover").onclick = function () {
+      marcaEdit[campo] = "";
+      var preview = $(id + "-preview");
+      var vazio = document.createElement("div");
+      vazio.className = "foto-vazia"; vazio.id = id + "-preview"; vazio.textContent = "Sem imagem";
+      preview.replaceWith(vazio);
+      $(id + "-remover").hidden = true;
+      $(id + "-escolher").textContent = "Enviar";
+    };
+  }
+  function ligarPersonalizacao() {
+    ligarCampoImagem("m-logo", "logoDataUrl", 512, 90 * 1024, true);
+    ligarCampoImagem("m-fundo", "backgroundDataUrl", 1280, 200 * 1024, false);
+    ligarCampoImagem("m-qr", "qrDataUrl", 512, 90 * 1024, true);
+    $("m-salvar").onclick = function () {
+      marcaEdit.nomeMarca = texto($("m-nome").value);
+      var dados = Object.assign({}, marcaEdit, { updatedAtMillis: Date.now() });
+      if (demo) {
+        Object.assign(marca, dados);
+        if (!ehAdmin && eu) eu.nomeMarca = dados.nomeMarca;
+        aplicarDemo(); view = "personalizacao"; render();
+        return toast("Personalização salva (demonstração).");
+      }
+      updateDoc("streaming_marcas", session.uid, dados)
+        .then(function () {
+          if (!ehAdmin && eu && eu.nomeMarca !== dados.nomeMarca)
+            return updateDoc("streaming_revendedores", session.uid, { nomeMarca: dados.nomeMarca });
+        })
+        .then(function () { toast("Personalização salva."); return carregarTudo(); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+  }
+
+  /* ---------------- ADM: custos ---------------- */
+  function viewConfig() {
+    return "<h1>Custos em créditos</h1>" +
+      '<div class="card"><p class="muted small">Quantos créditos cada operação debita do revendedor. ' +
+      "Vale para todos os revendedores, na hora. Editar usuário sem estender a licença é grátis; " +
+      "excluir não devolve crédito.</p>" +
+      '<div class="grid2">' +
+      '<div><label>Custo de cadastro de usuário</label>' +
+      '<input id="cfg-cadastro" type="number" min="0" max="1000" value="' + config.custoCadastro + '"></div>' +
+      '<div><label>Custo de renovação de licença</label>' +
+      '<input id="cfg-renovacao" type="number" min="0" max="1000" value="' + config.custoRenovacao + '"></div>' +
+      '</div><button class="btn btn-primario btn-bloco" id="cfg-salvar">Salvar custos</button></div>';
+  }
+  function ligarConfig() {
+    $("cfg-salvar").onclick = function () {
+      var cad = parseInt($("cfg-cadastro").value, 10);
+      var ren = parseInt($("cfg-renovacao").value, 10);
+      if (!isFinite(cad) || cad < 0 || !isFinite(ren) || ren < 0)
+        return alert("Custos devem ser números inteiros a partir de 0.");
+      if (demo) {
+        demoDados.config.custoCadastro = cad; demoDados.config.custoRenovacao = ren;
+        aplicarDemo(); view = "config"; render();
+        return toast("Custos salvos (demonstração).");
+      }
+      updateDoc("streaming_config", "sistema",
+        { custoCadastro: cad, custoRenovacao: ren, updatedAtMillis: Date.now() })
+        .then(function () { toast("Custos salvos."); return carregarTudo(); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+  }
+
+  /* ---------------- Conta ---------------- */
+  function viewConta() {
+    if (ehAdmin) {
+      return "<h1>Conta</h1><div class=\"card\">" +
+        "<p><b>Administrador</b> (mesmo acesso de administrador das entregas)</p>" +
+        '<p class="muted">E-mail: ' + esc(session.email) + "</p>" +
+        '<p class="muted small">Seus clientes avulsos ficam em “Meus clientes”, sem custo de créditos, ' +
+        "com a sua marca de “Minha marca”.</p>" +
+        '<button class="btn btn-perigo" id="conta-sair">Sair</button></div>';
+    }
+    var estado = meuEstado();
+    return "<h1>Conta</h1><div class=\"card\">" +
+      '<div class="row"><span class="pill ' +
+        (estado === "ativo" ? "pill-verde" : estado === "vencido" ? "pill-vermelho" : "pill-amarelo") +
+        '">' + (estado === "ativo" ? "Painel ativo" : estado === "vencido" ? "Painel vencido" : "Pendente de aprovação") +
+        "</span></div>" +
+      '<div class="stats" style="margin-top:1rem">' +
+      '<div class="stat"><div class="valor">' + num(eu.creditos) + '</div><div class="rotulo">Créditos</div></div>' +
+      '<div class="stat"><div class="valor">' + (eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) : "—") +
+      '</div><div class="rotulo">Vencimento do painel</div></div>' +
+      '<div class="stat"><div class="valor">' + L.diasRestantes(eu.vencimentoMillis) +
+      '</div><div class="rotulo">Dias restantes</div></div></div>' +
+      '<p class="muted small">Cadastro de usuário: ' + L.custoOperacao("cadastro", config, false) +
+      " crédito(s) · Renovação: " + L.custoOperacao("renovacao", config, false) + " crédito(s).</p>" +
+      '<label>Seu nome</label><input id="conta-nome" maxlength="80" value="' + esc(eu.nome) + '">' +
+      '<label>Nome da marca</label><input id="conta-marca" maxlength="80" value="' + esc(eu.nomeMarca) + '">' +
+      '<label>E-mail</label><input value="' + esc(session.email) + '" disabled>' +
+      '<button class="btn btn-primario btn-bloco" id="conta-salvar">Salvar</button>' +
+      '<button class="btn btn-perigo btn-bloco" id="conta-sair">Sair</button></div>';
+  }
+  function ligarConta() {
+    $("conta-sair").onclick = sair;
+    var salvar = $("conta-salvar");
+    if (!salvar) return;
+    salvar.onclick = function () {
+      var nome = texto($("conta-nome").value), nomeMarca = texto($("conta-marca").value);
+      if (!nome) return alert("Informe seu nome.");
+      if (demo) {
+        eu.nome = nome; eu.nomeMarca = nomeMarca;
+        aplicarDemo(); view = "conta"; render();
+        return toast("Conta salva (demonstração).");
+      }
+      updateDoc("streaming_revendedores", session.uid, { nome: nome, nomeMarca: nomeMarca })
+        .then(function () { toast("Conta salva."); return carregarTudo(); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+  }
+
+  /* ---------------- início ---------------- */
+  if (demo) {
+    montarDemo();
+    aplicarDemo();
+    render();
+  } else {
+    try { session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { session = null; }
+    if (session && session.uid) carregarTudo();
+    else render();
+  }
+})();
+</script>
+</body>
+</html>
