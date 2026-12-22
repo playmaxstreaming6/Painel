@@ -190,8 +190,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 
 <script>
 /* Painel de revendedores Max Streaming — HTML/CSS/JS puro, Firebase REST
-   (sem SDK), mesmo projeto das entregas. Coleções: admins (o mesmo ADM
-   das entregas), streaming_revendedores, streaming_marcas,
+   (sem SDK), projeto max-streaming-e26e7, separado das entregas.
+   Coleções: admins (bootstrap manual no console), streaming_revendedores, streaming_marcas,
    streaming_clientes, streaming_config, streaming_debito_marcador.
    Cadastro/renovação de cliente pelo revendedor vai num batch (commit)
    com o débito de créditos — as regras do Firestore conferem tudo.
@@ -215,6 +215,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var selecionados = {};
   var editandoId = null;   // MAC id em edição, "" = novo, null = form fechado
   var carregando = false;
+  var erroCarga = null;   // erro ao ler admins/dados (não decide a visão)
   var demoPapel = "revendedor";
 
   /* ---------------- utilidades ---------------- */
@@ -473,7 +474,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   /* ---------------- carga de dados ---------------- */
   function carregarTudo() {
     if (demo) { aplicarDemo(); render(); return Promise.resolve(); }
-    carregando = true; render();
+    carregando = true; erroCarga = null; render();
+    /* ADM é decidido a cada carga lendo admins/{uid} com o token da
+       sessão (nada fica cacheado): documento existe = ADM; 404 =
+       revendedor. Erro diferente de 404 (ex.: 403) NÃO cai para
+       revendedor em silêncio — vira aviso com botão de tentar de novo. */
     return getDoc("admins", session.uid).then(function (adm) {
       ehAdmin = !!adm;
       return Promise.all([
@@ -492,7 +497,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (ehAdmin && view === "usuarios") view = "revendedores";
       if (!ehAdmin && (view === "revendedores" || view === "config")) view = "usuarios";
     }).catch(function (e) {
-      alert(erroAmigavel(e));
+      erroCarga = erroAmigavel(e);
     }).then(function () { carregando = false; render(); });
   }
   function sair() {
@@ -542,6 +547,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   /* ---------------- telas ---------------- */
   function render() {
     if (!session) return renderLogin();
+    if (!demo && erroCarga && !eu && !carregando) return renderErroCarga();
     if (!demo && !ehAdmin && !eu && !carregando) return renderCompletarCadastro();
     var itens = ehAdmin
       ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"],
@@ -557,9 +563,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     var aviso = "";
     if (demo) aviso += '<div class="aviso">Demonstração com dados fictícios — nada é gravado no servidor. ' +
       '<button class="btn" id="demo-trocar">Ver como ' + (ehAdmin ? "revendedor" : "ADM") + "</button></div>";
+    if (erroCarga)
+      aviso += '<div class="aviso aviso-erro"><b>Não consegui conferir seu acesso.</b> ' +
+        esc(erroCarga) + ' <button class="btn" id="btn-recarregar">Tentar de novo</button></div>';
     if (!ehAdmin && estado === "pendente")
       aviso += '<div class="aviso aviso-erro"><b>Cadastro pendente de aprovação.</b> ' +
-        "O administrador ainda não ativou seu painel. Você já pode deixar sua marca pronta em Personalização.</div>";
+        "O administrador ainda não ativou seu painel. Você já pode deixar sua marca pronta em Personalização. " +
+        'Se você é o administrador ou já foi aprovado, toque em ' +
+        '<button class="btn" id="btn-verificar">Verificar acesso de novo</button></div>';
     if (!ehAdmin && estado === "vencido")
       aviso += '<div class="aviso aviso-erro"><b>Seu painel venceu</b> em ' + dataLabel(eu.vencimentoMillis) +
         ". Cadastros e renovações estão pausados até o administrador renovar seu acesso. " +
@@ -581,6 +592,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       b.onclick = function () { view = b.getAttribute("data-view"); editandoId = null; render(); };
     });
     $("btn-sair").onclick = sair;
+    var rec = $("btn-recarregar") || $("btn-verificar");
+    if (rec) rec.onclick = function () { carregarTudo(); };
     var trocar = $("demo-trocar");
     if (trocar) trocar.onclick = function () {
       demoPapel = ehAdmin ? "revendedor" : "adm"; aplicarDemo(); render();
@@ -655,6 +668,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     $("aba-cadastrar").onclick = formCadastrar;
     $("btn-demo").onclick = function () { location.search = "?demo=1"; };
     formEntrar();
+  }
+
+  function renderErroCarga() {
+    $("app").innerHTML =
+      '<div class="login-box"><div class="logo-login">Max Streaming</div>' +
+      '<div class="card"><h2>Não consegui conferir seu acesso</h2>' +
+      '<p class="muted small">' + esc(erroCarga) + "</p>" +
+      '<p class="muted small">Confira a internet e as regras publicadas no Firebase ' +
+      "do streaming, depois tente de novo. Sua conta não foi alterada.</p>" +
+      '<button class="btn btn-primario btn-bloco" id="ec-recarregar">Tentar de novo</button>' +
+      '<button class="btn btn-bloco" id="ec-sair">Sair</button></div></div>';
+    $("ec-recarregar").onclick = function () { carregarTudo(); };
+    $("ec-sair").onclick = sair;
   }
 
   function renderCompletarCadastro() {
@@ -1187,10 +1213,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function viewConta() {
     if (ehAdmin) {
       return "<h1>Conta</h1><div class=\"card\">" +
-        "<p><b>Administrador</b> (mesmo acesso de administrador das entregas)</p>" +
+        "<p><b>Administrador</b> do Max Streaming</p>" +
         '<p class="muted">E-mail: ' + esc(session.email) + "</p>" +
+        '<p class="muted small">Seu UID: <code>' + esc(session.uid) + "</code></p>" +
         '<p class="muted small">Seus clientes avulsos ficam em “Meus clientes”, sem custo de créditos, ' +
         "com a sua marca de “Minha marca”.</p>" +
+        '<button class="btn" id="conta-recarregar">Recarregar dados</button> ' +
         '<button class="btn btn-perigo" id="conta-sair">Sair</button></div>';
     }
     var estado = meuEstado();
@@ -1210,11 +1238,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<label>Seu nome</label><input id="conta-nome" maxlength="80" value="' + esc(eu.nome) + '">' +
       '<label>Nome da marca</label><input id="conta-marca" maxlength="80" value="' + esc(eu.nomeMarca) + '">' +
       '<label>E-mail</label><input value="' + esc(session.email) + '" disabled>' +
+      '<p class="muted small">Tipo de conta: <b>Revendedor</b> · Seu UID: <code>' +
+      esc(session.uid) + "</code><br>Se você é o administrador, confira no Firebase do " +
+      "streaming se existe a coleção <b>admins</b> na raiz com um documento de ID " +
+      "exatamente igual a esse UID (sem espaços), depois toque em Recarregar dados.</p>" +
       '<button class="btn btn-primario btn-bloco" id="conta-salvar">Salvar</button>' +
+      '<button class="btn btn-bloco" id="conta-recarregar">Recarregar dados / verificar acesso</button>' +
       '<button class="btn btn-perigo btn-bloco" id="conta-sair">Sair</button></div>';
   }
   function ligarConta() {
     $("conta-sair").onclick = sair;
+    var recarregar = $("conta-recarregar");
+    if (recarregar) recarregar.onclick = function () { carregarTudo(); };
     var salvar = $("conta-salvar");
     if (!salvar) return;
     salvar.onclick = function () {
