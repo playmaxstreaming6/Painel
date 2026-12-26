@@ -88,6 +88,19 @@
   .foto-vazia{width:220px;height:110px;border:1px dashed var(--borda);border-radius:10px;
     display:flex;align-items:center;justify-content:center;color:var(--muted)}
   .check{width:auto}
+  /* Alternância Grade (cartões, como sempre) / Lista (linhas compactas) */
+  .alternador{display:inline-flex;border:1px solid var(--borda);border-radius:10px;overflow:hidden}
+  .alternador button{background:#1a1a3d;color:var(--muted);border:0;padding:.45rem .8rem;cursor:pointer;font-size:.88rem}
+  .alternador button.ativo{background:linear-gradient(90deg,rgba(34,200,255,.35),rgba(139,92,255,.35));color:var(--texto);font-weight:700}
+  .lista-compacta .item-lista{padding:.35rem .55rem;margin-bottom:.35rem;border-radius:9px}
+  .lista-compacta .item-lista .titulo{font-size:.92rem}
+  .lista-compacta .row{gap:.35rem}
+  .lista-compacta .btn{padding:.2rem .5rem;font-size:.78rem;border-radius:7px}
+  .lista-compacta .pill{padding:.05rem .45rem;font-size:.72rem}
+  .lista-compacta .detalhe{display:none}
+  .so-lista{display:none}
+  .lista-compacta .so-lista{display:inline}
+  .lista-compacta input[type="date"],.lista-compacta input[type="number"]{padding:.2rem .4rem;font-size:.8rem;border-radius:7px;width:auto!important;max-width:150px}
 </style>
 </head>
 <body>
@@ -304,6 +317,35 @@ var StreamingLogic = (function () {
              updatedAtMillis: agora || Date.now() };
   }
 
+  /* ---------- Redefinição da senha de administrador do app ----------
+     O ADM libera a redefinição para UM MAC por 30 minutos
+     (streaming_admin_reset/{MAC}). No aparelho, em Configurações >
+     "Esqueci a senha de administrador", o app confere a liberação,
+     pede a nova senha duas vezes, grava só o hash com salt no próprio
+     aparelho e consome a liberação. Nenhuma senha passa pelo painel
+     nem pelo servidor; cliente comum não libera nada. */
+  var ADMIN_RESET_MINUTOS = 30;
+  function documentoAdminReset(mac, agora) {
+    agora = agora || Date.now();
+    return {
+      mac: formatarMac(mac),
+      liberado: true,
+      expiraMillis: agora + ADMIN_RESET_MINUTOS * 60000,
+      criadoMillis: agora,
+      atualizadoMillis: agora,
+      consumidoMillis: 0
+    };
+  }
+  /* "liberado" (vigente) | "expirado" | "consumido" | "nenhum" */
+  function adminResetEstado(doc, agora) {
+    agora = agora || Date.now();
+    if (!doc) return "nenhum";
+    if (doc.liberado === true)
+      return doc.expiraMillis > agora ? "liberado" : "expirado";
+    if (doc.consumidoMillis > 0) return "consumido";
+    return "nenhum";
+  }
+
   function validarCliente(d) {
     var erros = [];
     if (!macValido(d.mac)) erros.push("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF).");
@@ -329,6 +371,9 @@ var StreamingLogic = (function () {
     normalizarDns: normalizarDns, normalizarListaDns: normalizarListaDns,
     validarListaDns: validarListaDns, moverDns: moverDns,
     documentoDns: documentoDns,
+    ADMIN_RESET_MINUTOS: ADMIN_RESET_MINUTOS,
+    documentoAdminReset: documentoAdminReset,
+    adminResetEstado: adminResetEstado,
     validarCliente: validarCliente
   };
 })();
@@ -365,10 +410,34 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var buscaClientes = "", buscaRevendedores = "";
   var selecionados = {};
   var editandoId = null;   // MAC id em edição, "" = novo, null = form fechado
-  var mostrarFormRevendedor = false; // ADM: form "Adicionar revendedor"
+  var mostrarFormRevendedor = false;
+  var resetSenhaStatus = ""; // ADM: último status consultado da liberação // ADM: form "Adicionar revendedor"
   var carregando = false;
   var erroCarga = null;   // erro ao ler admins/dados (não decide a visão)
   var demoPapel = "revendedor";
+  /* Exibição das listas (revendedores e clientes): "grade" = cartões
+     como sempre; "lista" = linhas compactas minimalistas. A escolha
+     fica lembrada neste navegador. */
+  var EXIBICAO_KEY = "maxstreaming_painel_exibicao";
+  var exibicao = "grade";
+  try { if (localStorage.getItem(EXIBICAO_KEY) === "lista") exibicao = "lista"; } catch (e) {}
+  function htmlAlternador() {
+    return '<span class="alternador" role="group" aria-label="Modo de exibição">' +
+      '<button type="button" data-exibicao="grade"' + (exibicao === "grade" ? ' class="ativo"' : "") + '>▦ Grade</button>' +
+      '<button type="button" data-exibicao="lista"' + (exibicao === "lista" ? ' class="ativo"' : "") + '>☰ Lista</button></span>';
+  }
+  function ligarAlternador(aoTrocar) {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-exibicao]"), function (b) {
+      b.onclick = function () {
+        exibicao = b.getAttribute("data-exibicao") === "lista" ? "lista" : "grade";
+        try { localStorage.setItem(EXIBICAO_KEY, exibicao); } catch (e) {}
+        Array.prototype.forEach.call(document.querySelectorAll("[data-exibicao]"), function (x) {
+          x.classList.toggle("ativo", x.getAttribute("data-exibicao") === exibicao);
+        });
+        aoTrocar();
+      };
+    });
+  }
 
   /* ---------------- utilidades ---------------- */
   function $(id) { return document.getElementById(id); }
@@ -581,6 +650,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function montarDemo() {
     var agora = Date.now();
     demoDados = {
+      adminReset: {},
       revendedores: [
         { id: "demo-rev-ana", nome: "Ana Exemplo", email: "ana@exemplo.com", nomeMarca: "Stream da Ana",
           creditos: 12, planoTipo: "mensalidade", vencimentoMillis: agora + 20 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
@@ -727,7 +797,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (!demo && !ehAdmin && !eu && !carregando) return renderCompletarCadastro();
     var itens = ehAdmin
       ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"], ["dns", "DNS"],
-         ["personalizacao", "Minha marca"], ["config", "Custos em créditos"], ["conta", "Conta"]]
+         ["personalizacao", "Minha marca"], ["config", "Custos em créditos"],
+         ["reset-senha", "Redefinir senha"], ["conta", "Conta"]]
       : [["usuarios", "Meus usuários"], ["dns", "Minhas DNS"],
          ["personalizacao", "Personalização"], ["conta", "Conta"]];
     var estado = meuEstado();
@@ -785,6 +856,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (view === "dns") return viewDns();
     if (view === "personalizacao") return viewPersonalizacao();
     if (view === "config") return viewConfig();
+    if (view === "reset-senha") return viewResetSenha();
     if (view === "conta") return viewConta();
     return viewUsuarios();
   }
@@ -793,6 +865,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     else if (view === "dns") ligarDns();
     else if (view === "personalizacao") ligarPersonalizacao();
     else if (view === "config") ligarConfig();
+    else if (view === "reset-senha") ligarResetSenha();
     else if (view === "conta") ligarConta();
     else ligarUsuarios();
   }
@@ -912,6 +985,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
           ">+ Adicionar usuário" + (ehAdmin ? "" : " (" + custoCad + " crédito" + (custoCad === 1 ? "" : "s") + ")") + "</button>" +
         '<button class="btn btn-perigo" id="btn-excluir-sel">Excluir selecionados</button>' +
+        htmlAlternador() +
       "</div>" +
       (podeOperar() ? "" : '<p class="muted small">Cadastro pausado: painel ' + meuEstado() + ".</p>") +
       '<div id="form-cliente"></div><div id="lista-clientes" style="margin-top:1rem"></div></div>';
@@ -928,15 +1002,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function renderListaClientes() {
     var lista = clientesFiltrados();
     var custoRen = L.custoOperacao("renovacao", config, ehAdmin);
+    $("lista-clientes").className = exibicao === "lista" ? "lista-compacta" : "";
     $("lista-clientes").innerHTML = lista.length ? lista.map(function (c) {
       return '<div class="item-lista"><div class="row">' +
         '<input type="checkbox" class="check sel-cliente" data-id="' + c.id + '"' +
           (selecionados[c.id] ? " checked" : "") + ">" +
         '<span class="titulo">Cliente: ' + esc(c.nomeCliente || "(sem nome)") + "</span>" + pillLicenca(c) +
         '<span class="mono muted">' + esc(c.mac) + "</span></div>" +
-        '<div class="small muted">Lista no app (aba Playlist): <b>' + esc(c.nomePlaylist || "—") + "</b>" +
+        '<div class="small muted detalhe">Lista no app (aba Playlist): <b>' + esc(c.nomePlaylist || "—") + "</b>" +
         " · Licença até " + dataLabel(c.licencaVencimentoMillis) + "</div>" +
-        '<div class="url">' + esc(c.urlM3u) + "</div>" +
+        '<span class="small muted so-lista">Vence ' + dataLabel(c.licencaVencimentoMillis) + "</span>" +
+        '<div class="url detalhe">' + esc(c.urlM3u) + "</div>" +
         '<div class="row" style="margin-top:.5rem">' +
           '<button class="btn" data-editar="' + c.id + '">Editar</button>' +
           '<button class="btn btn-verde" data-renovar30="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
@@ -1038,6 +1114,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     };
   }
   function ligarUsuarios() {
+    ligarAlternador(renderListaClientes);
     renderListaClientes();
     renderFormCliente();
     $("busca-clientes").oninput = function () { buscaClientes = this.value; renderListaClientes(); };
@@ -1201,8 +1278,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<button class="btn btn-primario" id="btn-novo-revendedor">Adicionar revendedor</button>' +
         '<span class="muted small">Você cria a conta já ativa, com créditos e validade — sem ele precisar se cadastrar e aguardar aprovação.</span></div>' +
       '<div id="form-novo-revendedor"></div>' +
-      '<div class="card"><input id="busca-rev" placeholder="Buscar por nome, marca ou e-mail…" value="' +
-        esc(buscaRevendedores) + '">' +
+      '<div class="card"><div class="row"><div class="grow"><input id="busca-rev" placeholder="Buscar por nome, marca ou e-mail…" value="' +
+        esc(buscaRevendedores) + '"></div>' + htmlAlternador() + "</div>" +
       '<div id="lista-rev" style="margin-top:1rem"></div></div>';
   }
   function renderListaRevendedores() {
@@ -1212,10 +1289,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         return texto(v).toLowerCase().indexOf(q) >= 0;
       });
     });
+    $("lista-rev").className = exibicao === "lista" ? "lista-compacta" : "";
     $("lista-rev").innerHTML = lista.length ? lista.map(function (r) {
       return '<div class="item-lista"><div class="row"><span class="titulo">' + esc(r.nome) + "</span>" +
-        pillRevendedor(r) + '<span class="pill pill-azul">' + num(r.creditos) + " créditos</span></div>" +
-        '<div class="small muted">Marca: ' + esc(r.nomeMarca || "—") + " · " + esc(r.email) +
+        pillRevendedor(r) + '<span class="pill pill-azul">' + num(r.creditos) + " créditos</span>" +
+        '<span class="small muted so-lista">' + (L.semVencimento(r) ? "Sem vencimento" :
+          "Vence " + dataLabel(r.vencimentoMillis)) + "</span></div>" +
+        '<div class="small muted detalhe">Marca: ' + esc(r.nomeMarca || "—") + " · " + esc(r.email) +
         " · Plano: " + (L.semVencimento(r) ? "Sem vencimento" :
           "Mensalidade, vence " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) +
             " (" + L.diasRestantes(r.vencimentoMillis) + " dias)" : "—")) +
@@ -1430,6 +1510,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
 
   function ligarRevendedores() {
+    ligarAlternador(renderListaRevendedores);
     renderListaRevendedores();
     renderFormNovoRevendedor();
     $("busca-rev").oninput = function () { buscaRevendedores = this.value; renderListaRevendedores(); };
@@ -1746,6 +1827,85 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       updateDoc("streaming_config", "sistema",
         { custoCadastro: cad, custoRenovacao: ren, updatedAtMillis: Date.now() })
         .then(function () { toast("Custos salvos."); return carregarTudo(); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+  }
+
+
+  /* ---------------- ADM: redefinir senha de administrador do app ---------------- */
+  function viewResetSenha() {
+    return "<h1>Redefinir senha de administrador</h1>" +
+      '<div class="card"><p class="muted small">Esqueceu a senha que protege os servidores (DNS) ' +
+      "no aplicativo? Libere a redefinição para o <b>MAC do aparelho</b> aqui. A liberação vale por " +
+      "<b>" + L.ADMIN_RESET_MINUTOS + " minutos</b> e só para esse aparelho.</p>" +
+      '<p class="muted small">Depois, no aparelho: <b>Configurações → Esqueci a senha de administrador</b>. ' +
+      "O aplicativo pede a nova senha duas vezes e guarda só ela no próprio aparelho — " +
+      "a senha não passa por este painel nem fica salva no servidor.</p>" +
+      '<label>MAC do aparelho</label>' +
+      '<input id="reset-mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">' +
+      '<button class="btn btn-primario btn-bloco" id="reset-liberar">Liberar redefinição por ' +
+      L.ADMIN_RESET_MINUTOS + ' minutos</button>' +
+      '<button class="btn btn-bloco" id="reset-consultar">Consultar status</button>' +
+      '<button class="btn btn-perigo btn-bloco" id="reset-cancelar">Cancelar liberação</button>' +
+      (resetSenhaStatus ? '<p class="muted" id="reset-status">' + esc(resetSenhaStatus) + "</p>" : "") +
+      "</div>";
+  }
+  function resetMacDigitado() {
+    var mac = texto($("reset-mac").value);
+    if (!L.macValido(mac)) { alert("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF)."); return null; }
+    return L.macId(mac);
+  }
+  function mostrarStatusReset(macId, doc) {
+    var estado = L.adminResetEstado(doc);
+    var macFmt = L.formatarMac(macId);
+    if (estado === "liberado")
+      resetSenhaStatus = "Liberado para " + macFmt + " até " +
+        new Date(doc.expiraMillis).toLocaleTimeString("pt-BR") +
+        ". No aparelho: Configurações → Esqueci a senha de administrador.";
+    else if (estado === "expirado")
+      resetSenhaStatus = "A liberação para " + macFmt + " expirou. Libere de novo quando for usar.";
+    else if (estado === "consumido")
+      resetSenhaStatus = "A liberação para " + macFmt + " já foi usada (nova senha criada no aparelho).";
+    else
+      resetSenhaStatus = "Nenhuma liberação ativa para " + macFmt + ".";
+    render();
+  }
+  function ligarResetSenha() {
+    $("reset-mac").oninput = function () { this.value = L.formatarMac(this.value); };
+    $("reset-liberar").onclick = function () {
+      var macId = resetMacDigitado(); if (!macId) return;
+      var doc = L.documentoAdminReset(macId);
+      if (demo) {
+        demoDados.adminReset[macId] = doc;
+        mostrarStatusReset(macId, doc);
+        return toast("Redefinição liberada (demonstração).");
+      }
+      updateDoc("streaming_admin_reset", macId, doc)
+        .then(function () {
+          toast("Redefinição liberada para " + L.formatarMac(macId) + ".");
+          mostrarStatusReset(macId, doc);
+        })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+    $("reset-consultar").onclick = function () {
+      var macId = resetMacDigitado(); if (!macId) return;
+      if (demo) return mostrarStatusReset(macId, demoDados.adminReset[macId] || null);
+      getDoc("streaming_admin_reset", macId)
+        .then(function (doc) { mostrarStatusReset(macId, doc); })
+        .catch(function (e) { alert(erroAmigavel(e)); });
+    };
+    $("reset-cancelar").onclick = function () {
+      var macId = resetMacDigitado(); if (!macId) return;
+      if (demo) {
+        delete demoDados.adminReset[macId];
+        mostrarStatusReset(macId, null);
+        return toast("Liberação cancelada (demonstração).");
+      }
+      deleteDoc("streaming_admin_reset", macId)
+        .then(function () {
+          toast("Liberação cancelada para " + L.formatarMac(macId) + ".");
+          mostrarStatusReset(macId, null);
+        })
         .catch(function (e) { alert(erroAmigavel(e)); });
     };
   }
