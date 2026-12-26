@@ -1,6 +1,6 @@
 {
-  "versionCode": 13,
-  "versionName": "2.4",
+  "versionCode": 14,
+  "versionName": "2.5",
   "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk",
-  "notas": "Jogos do dia em banner paginado com setas, Playlist com nome da lista, MAC e chave, e vencimento de cada lista M3U."
+  "notas": "Correção: Jogos do dia só em banner (sem vídeo) e atualizado todo dia; vencimento exibido é o da lista M3U."
 }
