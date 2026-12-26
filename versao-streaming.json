@@ -1,6 +1,6 @@
 {
-  "versionCode": 15,
-  "versionName": "2.6",
+  "versionCode": 16,
+  "versionName": "2.7",
   "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk",
-  "notas": "Correção urgente: abertura defensiva — dado salvo antigo/corrompido não fecha mais o app em loop; login, MAC e lista são mantidos."
+  "notas": "Jogos do dia com detecção ampliada (grupos, datas, horários, confrontos e EPG) e vencimento da lista buscado em todas as DNS do revendedor e no host original."
 }
