@@ -122,10 +122,18 @@ var StreamingLogic = (function () {
     return partes.join(":");
   }
 
+  /* Tipo do painel: "mensalidade" (com vencimento) ou
+     "sem_vencimento" (liberado, não expira). Documentos antigos
+     sem o campo são mensalidade. */
+  function tipoPlano(rev) {
+    return rev && rev.planoTipo === "sem_vencimento" ? "sem_vencimento" : "mensalidade";
+  }
+  function semVencimento(rev) { return tipoPlano(rev) === "sem_vencimento"; }
   /* Estado do painel do revendedor. */
   function estadoRevendedor(rev, agora) {
     agora = agora || Date.now();
     if (!rev || rev.ativo !== true) return "pendente";
+    if (semVencimento(rev)) return "ativo";
     if (!rev.vencimentoMillis || rev.vencimentoMillis <= agora) return "vencido";
     return "ativo";
   }
@@ -165,11 +173,144 @@ var StreamingLogic = (function () {
   function edicaoEhRenovacao(licencaAntiga, licencaNova) {
     return licencaNova > licencaAntiga;
   }
+  /* Revendedor criado MANUALMENTE pelo ADM: nasce ATIVO, com os créditos
+     e a validade que o ADM definir (sem aguardar aprovação). A senha
+     inicial NÃO entra no perfil nem é salva/exibida depois: ela só vai
+     para o Firebase Auth na criação da conta de login. */
+  function validarNovoRevendedor(d, agora) {
+    var erros = [];
+    var nome = String(d.nome || "").trim();
+    var marca = String(d.nomeMarca || "").trim();
+    var email = String(d.email || "").trim();
+    if (!nome) erros.push("Informe o nome do revendedor.");
+    else if (nome.length > 80) erros.push("Nome: no máximo 80 caracteres.");
+    if (marca.length > 80) erros.push("Nome da marca: no máximo 80 caracteres.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160)
+      erros.push("Informe um e-mail válido para o login do revendedor.");
+    if (String(d.senha || "").length < 6)
+      erros.push("Senha inicial: use pelo menos 6 caracteres.");
+    var creditos = Number(d.creditos);
+    if (!isFinite(creditos) || creditos < 0 || creditos > 1000000
+        || Math.floor(creditos) !== creditos)
+      erros.push("Créditos iniciais: número inteiro entre 0 e 1.000.000.");
+    var dias = Number(d.dias);
+    var venc = Number(d.vencimentoMillis) || 0;
+    if (d.planoTipo === "sem_vencimento") {
+      /* Sem vencimento: dias/data não se aplicam. */
+    } else if (venc > 0) {
+      if (venc <= (agora || Date.now())) erros.push("Validade do painel: escolha uma data futura.");
+    } else if (!isFinite(dias) || dias < 1 || dias > 3650
+        || Math.floor(dias) !== dias) {
+      erros.push("Validade do painel: informe os dias (1 a 3650) ou uma data futura.");
+    }
+    return erros;
+  }
+  /* Documento streaming_revendedores/{uid} do revendedor manual.
+     Sem senha, sem token: só o perfil. */
+  function perfilRevendedorManual(d, agora) {
+    agora = agora || Date.now();
+    var semVenc = d.planoTipo === "sem_vencimento";
+    var venc = Number(d.vencimentoMillis) || 0;
+    if (semVenc) venc = 0;
+    else if (!(venc > agora)) venc = agora + Number(d.dias) * DIA;
+    return {
+      nome: String(d.nome || "").trim(),
+      email: String(d.email || "").trim().toLowerCase(),
+      nomeMarca: String(d.nomeMarca || "").trim(),
+      creditos: Math.floor(Number(d.creditos) || 0),
+      planoTipo: semVenc ? "sem_vencimento" : "mensalidade",
+      vencimentoMillis: venc,
+      ativo: true,
+      createdAtMillis: agora
+    };
+  }
+
+  /* ---------- DNS do revendedor ----------
+     Cada revendedor (e o ADM, para os avulsos) cadastra QUANTAS DNS
+     quiser, na ordem em que o app deve tentar. A lista fica em
+     streaming_dns/{donoId} (só dono/ADM leem) e o painel sincroniza
+     uma cópia em streaming_clientes/{MAC}.dnsItens — é dessa cópia,
+     no documento do próprio cliente, que o app lê as DNS do revendedor
+     daquele MAC. Endereço nunca aparece para o cliente final. */
+  function normalizarDns(raw) {
+    var d = String(raw == null ? "" : raw).trim();
+    if (!d || d.length > 300 || /\s/.test(d)) return "";
+    var lower = d.toLowerCase();
+    if (lower.indexOf("http://") === 0) d = "http://" + d.slice(7);
+    else if (lower.indexOf("https://") === 0) d = "https://" + d.slice(8);
+    else if (d.indexOf("://") >= 0) return "";
+    else d = "http://" + d;
+    while (d.endsWith("/")) d = d.slice(0, -1);
+    var rest = d.slice(d.indexOf("://") + 3);
+    if (!rest || rest.indexOf("@") >= 0 || rest.indexOf("?") >= 0 ||
+        rest.indexOf("#") >= 0) return "";
+    var hostPort = rest.split("/")[0];
+    var host = hostPort;
+    var colon = hostPort.lastIndexOf(":");
+    if (colon >= 0) {
+      host = hostPort.slice(0, colon);
+      var port = hostPort.slice(colon + 1);
+      if (!/^\d{1,5}$/.test(port)) return "";
+      var pnum = parseInt(port, 10);
+      if (pnum < 1 || pnum > 65535) return "";
+    }
+    if (!host) return "";
+    var ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+    if (!ip && host.toLowerCase() !== "localhost" &&
+        !/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(host))
+      return "";
+    return d;
+  }
+  /* Normaliza a lista inteira (nome opcional + endereço), sem duplicar. */
+  function normalizarListaDns(itens) {
+    var out = [], vistos = {};
+    (Array.isArray(itens) ? itens : []).forEach(function (item) {
+      if (!item) return;
+      var url = normalizarDns(item.url);
+      if (!url || vistos[url]) return;
+      vistos[url] = true;
+      out.push({ nome: String(item.nome || "").trim().slice(0, 40), url: url });
+    });
+    return out.slice(0, 50);
+  }
+  function validarListaDns(itens) {
+    var erros = [];
+    var lista = Array.isArray(itens) ? itens : [];
+    if (lista.length > 50) erros.push("No máximo 50 DNS por revendedor.");
+    var vistos = {};
+    lista.forEach(function (item, i) {
+      var rotulo = "DNS " + (i + 1) + ": ";
+      if (String((item && item.nome) || "").trim().length > 40)
+        erros.push(rotulo + "nome com no máximo 40 caracteres.");
+      var url = normalizarDns(item && item.url);
+      if (!url) erros.push(rotulo + "endereço inválido (ex.: http://servidor.com:8080, sem espaços).");
+      else if (vistos[url]) erros.push(rotulo + "endereço repetido na lista.");
+      else vistos[url] = true;
+    });
+    return erros;
+  }
+  /* Move um item de posição (ordem = ordem de tentativa no app). */
+  function moverDns(itens, indice, direcao) {
+    var lista = (Array.isArray(itens) ? itens : []).slice();
+    var destino = indice + direcao;
+    if (indice < 0 || indice >= lista.length || destino < 0 || destino >= lista.length)
+      return lista;
+    var tmp = lista[indice]; lista[indice] = lista[destino]; lista[destino] = tmp;
+    return lista;
+  }
+  /* Documento streaming_dns/{donoId}. */
+  function documentoDns(donoId, itens, agora) {
+    return { revendedorId: donoId, itens: normalizarListaDns(itens),
+             updatedAtMillis: agora || Date.now() };
+  }
+
   function validarCliente(d) {
     var erros = [];
     if (!macValido(d.mac)) erros.push("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF).");
-    if (String(d.nomeCliente || "").length > 80) erros.push("Nome do cliente: no máximo 80 caracteres.");
-    if (String(d.nomePlaylist || "").length > 80) erros.push("Nome da playlist: no máximo 80 caracteres.");
+    if (!String(d.nomeCliente || "").trim()) erros.push("Informe o nome do cliente (para você saber quem é no painel).");
+    else if (String(d.nomeCliente).length > 80) erros.push("Nome do cliente: no máximo 80 caracteres.");
+    if (!String(d.nomePlaylist || "").trim()) erros.push("Informe o nome da lista (é o nome que aparece no aplicativo, na aba Playlist).");
+    else if (String(d.nomePlaylist).length > 80) erros.push("Nome da lista: no máximo 80 caracteres.");
     var url = String(d.urlM3u || "").trim();
     if (!url) erros.push("Informe a URL M3U.");
     else if (url.length > 2000) erros.push("URL M3U: no máximo 2000 caracteres.");
@@ -178,10 +319,16 @@ var StreamingLogic = (function () {
   }
   return {
     DIA: DIA, macId: macId, macValido: macValido, formatarMac: formatarMac,
+    tipoPlano: tipoPlano, semVencimento: semVencimento,
     estadoRevendedor: estadoRevendedor, diasRestantes: diasRestantes,
     renovacaoMillis: renovacaoMillis, licencaEstado: licencaEstado,
     custoOperacao: custoOperacao, podePagar: podePagar,
     aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
+    validarNovoRevendedor: validarNovoRevendedor,
+    perfilRevendedorManual: perfilRevendedorManual,
+    normalizarDns: normalizarDns, normalizarListaDns: normalizarListaDns,
+    validarListaDns: validarListaDns, moverDns: moverDns,
+    documentoDns: documentoDns,
     validarCliente: validarCliente
   };
 })();
@@ -192,7 +339,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 /* Painel de revendedores Max Streaming — HTML/CSS/JS puro, Firebase REST
    (sem SDK), projeto max-streaming-e26e7, separado das entregas.
    Coleções: admins (bootstrap manual no console), streaming_revendedores, streaming_marcas,
-   streaming_clientes, streaming_config, streaming_debito_marcador.
+   streaming_clientes, streaming_dns, streaming_config, streaming_debito_marcador.
    Cadastro/renovação de cliente pelo revendedor vai num batch (commit)
    com o débito de créditos — as regras do Firestore conferem tudo.
    Demonstração com dados fictícios: abra com ?demo=1. */
@@ -210,10 +357,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var config = { custoCadastro: 1, custoRenovacao: 1 };
   var clientes = [];       // meus clientes (revendedor ou avulsos do ADM)
   var revendedores = [];   // só ADM
-  var view = "usuarios";   // usuarios|revendedores|personalizacao|conta|config
+  var view = "usuarios";   // usuarios|revendedores|dns|personalizacao|conta|config
+  var dnsPorDono = {};     // uid -> [{nome,url}] (streaming_dns/{uid})
+  var dnsEditDono = null;  // dono em edição na tela DNS
+  var dnsEditItens = null; // cópia em edição (ordem = tentativa no app)
+  var dnsCarregando = false;
   var buscaClientes = "", buscaRevendedores = "";
   var selecionados = {};
   var editandoId = null;   // MAC id em edição, "" = novo, null = form fechado
+  var mostrarFormRevendedor = false; // ADM: form "Adicionar revendedor"
   var carregando = false;
   var erroCarga = null;   // erro ao ler admins/dados (não decide a visão)
   var demoPapel = "revendedor";
@@ -431,16 +583,21 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     demoDados = {
       revendedores: [
         { id: "demo-rev-ana", nome: "Ana Exemplo", email: "ana@exemplo.com", nomeMarca: "Stream da Ana",
-          creditos: 12, vencimentoMillis: agora + 20 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
+          creditos: 12, planoTipo: "mensalidade", vencimentoMillis: agora + 20 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
+        { id: "demo-rev-elisa", nome: "Elisa Exemplo", email: "elisa@exemplo.com", nomeMarca: "Elisa Stream",
+          creditos: 30, planoTipo: "sem_vencimento", vencimentoMillis: 0, ativo: true, createdAtMillis: agora - 60 * L.DIA },
         { id: "demo-rev-bruno", nome: "Bruno Exemplo", email: "bruno@exemplo.com", nomeMarca: "Bruno Play",
-          creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: agora - 1 * L.DIA },
+          creditos: 0, planoTipo: "mensalidade", vencimentoMillis: 0, ativo: false, createdAtMillis: agora - 1 * L.DIA },
         { id: "demo-rev-carla", nome: "Carla Exemplo", email: "carla@exemplo.com", nomeMarca: "Carla TV",
-          creditos: 3, vencimentoMillis: agora - 2 * L.DIA, ativo: true, createdAtMillis: agora - 90 * L.DIA }
+          creditos: 3, planoTipo: "mensalidade", vencimentoMillis: agora - 2 * L.DIA, ativo: true, createdAtMillis: agora - 90 * L.DIA }
       ],
       clientes: [
         { id: "A1B2C3D4E5F6", mac: "A1:B2:C3:D4:E5:F6", revendedorId: "demo-rev-ana",
           nomeCliente: "Cliente Um (fictício)", nomePlaylist: "Lista Principal",
-          urlM3u: "https://exemplo.com/lista.m3u", licencaVencimentoMillis: agora + 25 * L.DIA,
+          urlM3u: "https://exemplo.com/lista.m3u", dnsItens: [
+            { nome: "Principal", url: "https://dns1.exemplo.com" },
+            { nome: "Reserva", url: "http://dns2.exemplo.com:8080" }],
+          licencaVencimentoMillis: agora + 25 * L.DIA,
           ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA },
         { id: "112233445566", mac: "11:22:33:44:55:66", revendedorId: "demo-rev-ana",
           nomeCliente: "Cliente Dois (fictício)", nomePlaylist: "Lista Filmes",
@@ -448,9 +605,23 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
           ativo: true, createdAtMillis: agora - 31 * L.DIA, updatedAtMillis: agora - 31 * L.DIA },
         { id: "FFEEDDCCBBAA", mac: "FF:EE:DD:CC:BB:AA", revendedorId: "demo-adm",
           nomeCliente: "Cliente Avulso (fictício)", nomePlaylist: "Max Streaming",
-          urlM3u: "https://exemplo.com/avulso.m3u", licencaVencimentoMillis: agora + 300 * L.DIA,
+          urlM3u: "https://exemplo.com/avulso.m3u",
+          dnsItens: [{ nome: "Max Streaming", url: "https://dns-max.exemplo.com" }],
+          licencaVencimentoMillis: agora + 300 * L.DIA,
           ativo: true, createdAtMillis: agora - 65 * L.DIA, updatedAtMillis: agora - 65 * L.DIA }
       ],
+      dns: {
+        "demo-rev-ana": [
+          { nome: "Principal", url: "https://dns1.exemplo.com" },
+          { nome: "Reserva", url: "http://dns2.exemplo.com:8080" }
+        ],
+        "demo-rev-elisa": [
+          { nome: "Única", url: "https://dns-elisa.exemplo.com" }
+        ],
+        "demo-adm": [
+          { nome: "Max Streaming", url: "https://dns-max.exemplo.com" }
+        ]
+      },
       marcaRev: { nomeMarca: "Stream da Ana", logoDataUrl: svgDemo("Stream da Ana", "#22c8ff", "#8b5cff"),
         backgroundDataUrl: svgDemo("", "#0d0d24", "#8b5cff"), qrDataUrl: "", updatedAtMillis: agora },
       marcaAdm: { nomeMarca: "Max Streaming", logoDataUrl: svgDemo("Max Streaming", "#8b5cff", "#ff4fd8"),
@@ -467,6 +638,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     config = demoDados.config;
     revendedores = demoDados.revendedores;
     clientes = demoDados.clientes.filter(function (c) { return c.revendedorId === session.uid; });
+    dnsPorDono = demoDados.dns;
     view = ehAdmin ? "revendedores" : "usuarios";
     editandoId = null; selecionados = {};
   }
@@ -484,16 +656,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       return Promise.all([
         getDoc("streaming_revendedores", session.uid),
         getDoc("streaming_marcas", session.uid),
+        getDoc("streaming_dns", session.uid),
         getDoc("streaming_config", "sistema"),
         queryEquals("streaming_clientes", "revendedorId", session.uid, 500),
         ehAdmin ? listCollection("streaming_revendedores", 500) : Promise.resolve([])
       ]);
     }).then(function (r) {
       eu = r[0]; marca = r[1] || {};
-      if (r[2]) config = { custoCadastro: num(r[2].custoCadastro, 1),
-                           custoRenovacao: num(r[2].custoRenovacao, 1) };
-      clientes = r[3].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
-      revendedores = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
+      dnsPorDono = {};
+      dnsPorDono[session.uid] = L.normalizarListaDns(r[2] && r[2].itens);
+      if (r[3]) config = { custoCadastro: num(r[3].custoCadastro, 1),
+                           custoRenovacao: num(r[3].custoRenovacao, 1) };
+      clientes = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
+      revendedores = r[5].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       if (ehAdmin && view === "usuarios") view = "revendedores";
       if (!ehAdmin && (view === "revendedores" || view === "config")) view = "usuarios";
     }).catch(function (e) {
@@ -504,6 +679,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (demo) { location.search = ""; return; }
     session = null; salvarSessao();
     ehAdmin = false; eu = null; marca = {}; clientes = []; revendedores = [];
+    dnsPorDono = {}; dnsEditDono = null; dnsEditItens = null;
     render();
   }
 
@@ -550,15 +726,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (!demo && erroCarga && !eu && !carregando) return renderErroCarga();
     if (!demo && !ehAdmin && !eu && !carregando) return renderCompletarCadastro();
     var itens = ehAdmin
-      ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"],
+      ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"], ["dns", "DNS"],
          ["personalizacao", "Minha marca"], ["config", "Custos em créditos"], ["conta", "Conta"]]
-      : [["usuarios", "Meus usuários"], ["personalizacao", "Personalização"], ["conta", "Conta"]];
+      : [["usuarios", "Meus usuários"], ["dns", "Minhas DNS"],
+         ["personalizacao", "Personalização"], ["conta", "Conta"]];
     var estado = meuEstado();
     var rodape = ehAdmin
       ? "Administrador<br>" + esc(session.email)
-      : "Créditos: <b>" + num(eu && eu.creditos) + "</b><br>Vencimento do painel: " +
-        (eu && eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) +
-          " (" + L.diasRestantes(eu.vencimentoMillis) + " dias)" : "—") +
+      : "Créditos: <b>" + num(eu && eu.creditos) + "</b><br>Painel: " +
+        (eu ? vencimentoLabel(eu) : "—") +
         "<br>" + esc(session.email);
     var aviso = "";
     if (demo) aviso += '<div class="aviso">Demonstração com dados fictícios — nada é gravado no servidor. ' +
@@ -589,7 +765,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         (carregando ? '<div class="card">Carregando…</div>' : conteudoView()) +
       "</main></div>";
     Array.prototype.forEach.call(document.querySelectorAll("[data-view]"), function (b) {
-      b.onclick = function () { view = b.getAttribute("data-view"); editandoId = null; render(); };
+      b.onclick = function () { view = b.getAttribute("data-view"); editandoId = null;
+        if (view !== "dns") { dnsEditDono = null; dnsEditItens = null; } render(); };
     });
     $("btn-sair").onclick = sair;
     var rec = $("btn-recarregar") || $("btn-verificar");
@@ -605,6 +782,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
   function conteudoView() {
     if (view === "revendedores") return viewRevendedores();
+    if (view === "dns") return viewDns();
     if (view === "personalizacao") return viewPersonalizacao();
     if (view === "config") return viewConfig();
     if (view === "conta") return viewConta();
@@ -612,6 +790,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
   function ligarView() {
     if (view === "revendedores") ligarRevendedores();
+    else if (view === "dns") ligarDns();
     else if (view === "personalizacao") ligarPersonalizacao();
     else if (view === "config") ligarConfig();
     else if (view === "conta") ligarConta();
@@ -657,7 +836,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
             session = s; salvarSessao();
             return createDoc("streaming_revendedores", s.uid, {
               nome: nome, email: s.email, nomeMarca: nomeMarca,
-              creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
+              creditos: 0, planoTipo: "mensalidade", vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
             });
           })
           .then(function () { toast("Conta criada! Aguarde a aprovação do administrador."); return carregarTudo(); })
@@ -699,7 +878,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (!nome) return alert("Informe seu nome.");
       createDoc("streaming_revendedores", session.uid, {
         nome: nome, email: session.email, nomeMarca: texto($("cc-marca").value),
-        creditos: 0, vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
+        creditos: 0, planoTipo: "mensalidade", vencimentoMillis: 0, ativo: false, createdAtMillis: Date.now()
       }).then(function () { return carregarTudo(); })
         .catch(function (e) { alert(erroAmigavel(e)); });
     };
@@ -723,12 +902,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       (ehAdmin ? "" :
         '<div class="stat"><div class="valor">' + num(eu && eu.creditos) +
         '</div><div class="rotulo">Créditos</div></div>' +
-        '<div class="stat"><div class="valor">' + (eu && eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) : "—") +
-        '</div><div class="rotulo">Vencimento do painel</div></div>') +
+        '<div class="stat"><div class="valor">' + (eu ? vencimentoLabel(eu) : "—") +
+        '</div><div class="rotulo">Painel</div></div>') +
       "</div>";
     return "<h1>" + (ehAdmin ? "Meus clientes avulsos" : "Meus usuários") + "</h1>" + stats +
       '<div class="card"><div class="row">' +
-        '<div class="grow"><input id="busca-clientes" placeholder="Buscar por MAC ou nome…" value="' +
+        '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista ou MAC…" value="' +
           esc(buscaClientes) + '"></div>' +
         '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
           ">+ Adicionar usuário" + (ehAdmin ? "" : " (" + custoCad + " crédito" + (custoCad === 1 ? "" : "s") + ")") + "</button>" +
@@ -753,9 +932,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       return '<div class="item-lista"><div class="row">' +
         '<input type="checkbox" class="check sel-cliente" data-id="' + c.id + '"' +
           (selecionados[c.id] ? " checked" : "") + ">" +
-        '<span class="titulo">' + esc(c.nomeCliente || "(sem nome)") + "</span>" + pillLicenca(c) +
+        '<span class="titulo">Cliente: ' + esc(c.nomeCliente || "(sem nome)") + "</span>" + pillLicenca(c) +
         '<span class="mono muted">' + esc(c.mac) + "</span></div>" +
-        '<div class="small muted">Playlist: ' + esc(c.nomePlaylist || "—") +
+        '<div class="small muted">Lista no app (aba Playlist): <b>' + esc(c.nomePlaylist || "—") + "</b>" +
         " · Licença até " + dataLabel(c.licencaVencimentoMillis) + "</div>" +
         '<div class="url">' + esc(c.urlM3u) + "</div>" +
         '<div class="row" style="margin-top:.5rem">' +
@@ -801,9 +980,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<div class="grid2">' +
         '<div><label>MAC do aparelho</label><input id="f-mac" class="mono" placeholder="AA:BB:CC:DD:EE:FF" value="' +
           esc(c.mac) + '"' + (novo ? "" : " disabled") + "></div>" +
-        '<div><label>Nome do cliente</label><input id="f-nome" maxlength="80" value="' + esc(c.nomeCliente) + '"></div>' +
-        '<div><label>Nome da playlist</label><input id="f-playlist" maxlength="80" value="' + esc(c.nomePlaylist) + '"></div>' +
-        '<div><label>URL M3U</label><input id="f-url" value="' + esc(c.urlM3u) + '"></div>' +
+        '<div><label>Nome do cliente (só você vê, no painel)</label><input id="f-nome" maxlength="80" placeholder="Ex.: João da Silva" value="' + esc(c.nomeCliente) + '"></div>' +
+        '<div><label>Nome da lista (aparece no aplicativo, na aba Playlist)</label><input id="f-playlist" maxlength="80" placeholder="Ex.: Lista do João" value="' + esc(c.nomePlaylist) + '"></div>' +
+        '<div><label>URL M3U do cliente deste MAC</label><input id="f-url" placeholder="http://servidor/get.php?username=...&password=..." value="' + esc(c.urlM3u) + '"></div>' +
       "</div>" +
       '<div class="grid3">' +
         '<div><label>Licença (dias a partir de hoje)</label><input id="f-dias" type="number" min="1" max="3650" value="' +
@@ -898,6 +1077,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function camposCliente(c) {
     return { mac: c.mac, revendedorId: c.revendedorId, nomeCliente: c.nomeCliente,
       nomePlaylist: c.nomePlaylist, urlM3u: c.urlM3u,
+      // Cópia das DNS do dono: é daqui que o app lê as DNS do
+      // revendedor daquele MAC (streaming_dns é privado dono/ADM).
+      dnsItens: L.normalizarListaDns(dnsPorDono[c.revendedorId] || c.dnsItens || []),
       licencaVencimentoMillis: c.licencaVencimentoMillis, ativo: c.ativo,
       createdAtMillis: c.createdAtMillis, updatedAtMillis: c.updatedAtMillis };
   }
@@ -907,6 +1089,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       var custo = confirmarCusto("cadastro");
       if (custo < 0) return;
       var novo = Object.assign({}, dados, { id: L.macId(dados.mac), revendedorId: session.uid,
+        dnsItens: L.normalizarListaDns(dnsPorDono[session.uid] || []),
         createdAtMillis: agora, updatedAtMillis: agora });
       if (demo) {
         if (demoDados.clientes.some(function (c) { return c.id === novo.id; }))
@@ -991,9 +1174,16 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
 
   /* ---------------- ADM: revendedores ---------------- */
+  function vencimentoLabel(r) {
+    if (L.semVencimento(r)) return "Sem vencimento";
+    return r.vencimentoMillis ? dataLabel(r.vencimentoMillis) +
+      " (" + L.diasRestantes(r.vencimentoMillis) + " dias)" : "—";
+  }
   function pillRevendedor(r) {
     var e = L.estadoRevendedor(r);
-    if (e === "ativo") return '<span class="pill pill-verde">Ativo · ' +
+    if (e === "ativo" && L.semVencimento(r))
+      return '<span class="pill pill-verde">Ativo · Sem vencimento</span>';
+    if (e === "ativo") return '<span class="pill pill-verde">Ativo · Mensalidade · ' +
       L.diasRestantes(r.vencimentoMillis) + " dias</span>";
     if (e === "vencido") return '<span class="pill pill-vermelho">Vencido</span>';
     return '<span class="pill pill-amarelo">Pendente</span>';
@@ -1007,6 +1197,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<div class="stat"><div class="valor">' +
         revendedores.reduce(function (s, r) { return s + num(r.creditos); }, 0) +
         '</div><div class="rotulo">Créditos em circulação</div></div></div>' +
+      '<div class="row" style="margin-bottom:1rem">' +
+        '<button class="btn btn-primario" id="btn-novo-revendedor">Adicionar revendedor</button>' +
+        '<span class="muted small">Você cria a conta já ativa, com créditos e validade — sem ele precisar se cadastrar e aguardar aprovação.</span></div>' +
+      '<div id="form-novo-revendedor"></div>' +
       '<div class="card"><input id="busca-rev" placeholder="Buscar por nome, marca ou e-mail…" value="' +
         esc(buscaRevendedores) + '">' +
       '<div id="lista-rev" style="margin-top:1rem"></div></div>';
@@ -1022,22 +1216,28 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       return '<div class="item-lista"><div class="row"><span class="titulo">' + esc(r.nome) + "</span>" +
         pillRevendedor(r) + '<span class="pill pill-azul">' + num(r.creditos) + " créditos</span></div>" +
         '<div class="small muted">Marca: ' + esc(r.nomeMarca || "—") + " · " + esc(r.email) +
-        " · Vencimento: " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) : "—") +
+        " · Plano: " + (L.semVencimento(r) ? "Sem vencimento" :
+          "Mensalidade, vence " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) +
+            " (" + L.diasRestantes(r.vencimentoMillis) + " dias)" : "—")) +
         " · Cadastro: " + dataLabel(r.createdAtMillis) + "</div>" +
         '<div class="row" style="margin-top:.6rem">' +
           '<button class="btn ' + (r.ativo ? "btn-perigo" : "btn-verde") + '" data-ativo="' + r.id + '">' +
             (r.ativo ? "Desativar" : "Ativar") + "</button>" +
-          '<button class="btn" data-venc30="' + r.id + '">Vencimento +30 dias</button>' +
-          '<button class="btn" data-venc365="' + r.id + '">Vencimento +365 dias</button>' +
+          (L.semVencimento(r)
+            ? '<button class="btn" data-mensalidade="' + r.id + '">Voltar pra mensalidade</button>'
+            : '<button class="btn btn-verde" data-semvenc="' + r.id + '">Sem vencimento</button>' +
+              '<button class="btn" data-venc30="' + r.id + '">Mensalidade +30 dias</button>' +
+              '<button class="btn" data-venc365="' + r.id + '">Vencimento +365 dias</button>') +
           '<input type="date" id="venc-data-' + r.id + '" style="width:auto" value="' +
             dataInput(r.vencimentoMillis) + '">' +
           '<button class="btn" data-vencdata="' + r.id + '">Definir vencimento</button>' +
         "</div>" +
         '<div class="row" style="margin-top:.5rem">' +
           '<input type="number" min="0" id="cred-qtd-' + r.id + '" placeholder="Qtd. de créditos" style="width:170px">' +
-          '<button class="btn btn-verde" data-cred-add="' + r.id + '">Adicionar</button>' +
+          '<button class="btn btn-verde" data-cred-add="' + r.id + '">Adicionar crédito</button>' +
           '<button class="btn" data-cred-rem="' + r.id + '">Remover</button>' +
           '<button class="btn" data-cred-def="' + r.id + '">Definir saldo</button>' +
+          '<button class="btn" data-dns-rev="' + r.id + '">DNS do revendedor</button>' +
         "</div></div>";
     }).join("") : '<p class="muted">Nenhum revendedor encontrado. Quem se cadastrar no painel aparece aqui como pendente.</p>';
     function ligar(attr, fn) {
@@ -1051,20 +1251,37 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       atualizarRevendedor(r, { ativo: !r.ativo },
         r.ativo ? "Revendedor desativado." : "Revendedor ativado. Não esqueça créditos e vencimento.");
     });
+    ligar("data-semvenc", function (id) {
+      var r = rev(id);
+      if (!confirm("Deixar " + r.nome + " SEM VENCIMENTO? O painel dele não expira mais, até você voltar pra mensalidade."))
+        return;
+      atualizarRevendedor(r, { planoTipo: "sem_vencimento", vencimentoMillis: 0, ativo: true },
+        "Revendedor sem vencimento.");
+    });
+    ligar("data-mensalidade", function (id) {
+      var r = rev(id);
+      var v = $("venc-data-" + id).value;
+      var venc = v ? new Date(v + "T23:59:59").getTime() : L.renovacaoMillis(0, 30);
+      if (!confirm("Voltar " + r.nome + " pra MENSALIDADE vencendo em " + dataLabel(venc) +
+          "? Depois dessa data o painel dele pausa até renovar.")) return;
+      atualizarRevendedor(r, { planoTipo: "mensalidade", vencimentoMillis: venc },
+        "Revendedor na mensalidade.");
+    });
     ligar("data-venc30", function (id) {
       var r = rev(id);
-      atualizarRevendedor(r, { vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 30) },
-        "Vencimento atualizado.");
+      atualizarRevendedor(r, { planoTipo: "mensalidade",
+        vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 30) },
+        "Mensalidade renovada (+30 dias).");
     });
     ligar("data-venc365", function (id) {
       var r = rev(id);
-      atualizarRevendedor(r, { vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 365) },
+      atualizarRevendedor(r, { planoTipo: "mensalidade", vencimentoMillis: L.renovacaoMillis(r.vencimentoMillis, 365) },
         "Vencimento atualizado.");
     });
     ligar("data-vencdata", function (id) {
       var v = $("venc-data-" + id).value;
       if (!v) return alert("Escolha a data de vencimento.");
-      atualizarRevendedor(rev(id), { vencimentoMillis: new Date(v + "T23:59:59").getTime() },
+      atualizarRevendedor(rev(id), { planoTipo: "mensalidade", vencimentoMillis: new Date(v + "T23:59:59").getTime() },
         "Vencimento definido.");
     });
     function qtd(id) {
@@ -1080,6 +1297,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       var n = qtd(id); if (n === null) return;
       atualizarRevendedor(rev(id), { creditos: Math.max(0, num(rev(id).creditos) - n) }, "Créditos removidos.");
     });
+    ligar("data-dns-rev", function (id) { abrirDns(id); });
     ligar("data-cred-def", function (id) {
       var n = qtd(id); if (n === null) return;
       atualizarRevendedor(rev(id), { creditos: n }, "Saldo definido.");
@@ -1095,9 +1313,332 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       .then(function () { toast(msg); return carregarTudo(); })
       .catch(function (e) { alert(erroAmigavel(e)); });
   }
+  function renderFormNovoRevendedor() {
+    var box = $("form-novo-revendedor");
+    if (!box) return;
+    if (!mostrarFormRevendedor) { box.innerHTML = ""; return; }
+    box.innerHTML =
+      '<div class="card"><h2>Adicionar revendedor</h2>' +
+      '<p class="muted small">Ele já nasce <b>ativo</b>, com os créditos e a validade abaixo, ' +
+      'e entra com o e-mail e a senha inicial que você definir. Passe a senha para ele: ' +
+      'ela não fica salva no painel nem aparece depois.</p>' +
+      '<div class="grid2">' +
+        '<div><label>Nome do revendedor</label><input id="nr-nome" autocomplete="off"></div>' +
+        '<div><label>Nome da marca (opcional)</label><input id="nr-marca" autocomplete="off"></div>' +
+        '<div><label>E-mail (login dele)</label><input id="nr-email" type="email" autocomplete="off"></div>' +
+        '<div><label>Senha inicial</label><input id="nr-senha" type="password" autocomplete="new-password"></div>' +
+        '<div><label>Créditos iniciais</label><input id="nr-creditos" type="number" min="0" step="1" value="0"></div>' +
+        '<div><label>Plano do painel</label><select id="nr-plano">' +
+          '<option value="mensalidade">Mensalidade (com vencimento)</option>' +
+          '<option value="sem_vencimento">Sem vencimento (liberado)</option></select></div>' +
+        '<div id="nr-validade-dias"><label>Mensalidade (dias)</label><input id="nr-dias" type="number" min="1" step="1" value="30"></div>' +
+        '<div id="nr-validade-data"><label>Ou mensalidade até (data, opcional)</label><input id="nr-data" type="date"></div>' +
+      '</div>' +
+      '<div class="row" style="margin-top:1rem">' +
+        '<button class="btn btn-verde" id="nr-criar">Criar revendedor ativo</button>' +
+        '<button class="btn" id="nr-cancelar">Cancelar</button></div></div>';
+    $("nr-plano").onchange = function () {
+      var sem = this.value === "sem_vencimento";
+      $("nr-validade-dias").style.display = sem ? "none" : "";
+      $("nr-validade-data").style.display = sem ? "none" : "";
+    };
+    $("nr-cancelar").onclick = function () {
+      mostrarFormRevendedor = false; renderFormNovoRevendedor();
+    };
+    $("nr-criar").onclick = function () {
+      var data = $("nr-data").value;
+      var dados = {
+        nome: $("nr-nome").value, nomeMarca: $("nr-marca").value,
+        email: $("nr-email").value, senha: $("nr-senha").value,
+        creditos: $("nr-creditos").value === "" ? NaN : Number($("nr-creditos").value),
+        planoTipo: $("nr-plano").value,
+        dias: $("nr-dias").value === "" ? NaN : Number($("nr-dias").value),
+        vencimentoMillis: data ? new Date(data + "T23:59:59").getTime() : 0
+      };
+      var erros = L.validarNovoRevendedor(dados);
+      if (erros.length) return alert(erros.join("\n"));
+      var btn = $("nr-criar");
+      btn.disabled = true; btn.textContent = "Criando…";
+      criarRevendedorManual(dados).catch(function (e) {
+        btn.disabled = false; btn.textContent = "Criar revendedor ativo";
+        alert(e && e.message ? e.message : erroAmigavel(e));
+      });
+    };
+  }
+
+  /* Cria o revendedor manualmente SEM trocar a sessão do ADM: o cadastro
+     no Firebase Auth é uma chamada REST avulsa (sem SDK) cujo token é
+     descartado — session/localStorage do ADM não são tocados. O perfil
+     é gravado em seguida com o token do ADM (regras: só ADM cria perfil
+     para outro UID, já ativo). A senha nunca é salva no banco. */
+  function criarRevendedorManual(dados) {
+    var perfil = L.perfilRevendedorManual(dados);
+    if (demo) {
+      var existe = demoDados.revendedores.some(function (r) {
+        return texto(r.email).toLowerCase() === perfil.email;
+      });
+      if (existe) return Promise.reject(new Error(
+        "Este e-mail já tem cadastro de revendedor. Use outro e-mail."));
+      perfil.id = "demo-rev-" + Date.now();
+      demoDados.revendedores.unshift(perfil);
+      mostrarFormRevendedor = false;
+      aplicarDemo(); view = "revendedores"; render();
+      toast("Revendedor criado já ativo (demonstração).");
+      return Promise.resolve();
+    }
+    if (!ehAdmin || !session) return Promise.reject(new Error(
+      "Só o administrador pode adicionar revendedor."));
+    var admUid = session.uid;
+    function gravarPerfil(uidNovo) {
+      if (!session || session.uid !== admUid) throw new Error(
+        "A sessão mudou durante a criação. Entre como ADM e tente de novo.");
+      return createDoc("streaming_revendedores", uidNovo, perfil);
+    }
+    function concluir() {
+      mostrarFormRevendedor = false;
+      toast("Revendedor criado já ativo: " + perfil.nome +
+        " (" + perfil.creditos + " créditos, " +
+        (L.semVencimento(perfil) ? "sem vencimento" :
+          "mensalidade até " + dataLabel(perfil.vencimentoMillis)) + ").");
+      return carregarTudo();
+    }
+    return auth("signUp", perfil.email, dados.senha).then(function (novo) {
+      // novo.idToken/refreshToken são descartados de propósito.
+      return gravarPerfil(novo.uid).then(concluir, function (e) {
+        throw new Error("A conta de login foi criada, mas o perfil do revendedor " +
+          "não foi gravado (" + erroAmigavel(e) + "). Publique as regras novas do " +
+          "streaming e tente de novo com o mesmo e-mail e a mesma senha inicial: " +
+          "o painel completa o cadastro sem duplicar.");
+      });
+    }, function (e) {
+      if (!/EMAIL_EXISTS/.test((e && e.message) || "")) throw new Error(erroAmigavel(e));
+      /* E-mail já existe: pode ser cadastro completo (recusar) ou conta de
+         login órfã de uma tentativa anterior que falhou ao gravar o
+         perfil. Só completa se a senha conferir e ainda não houver
+         perfil — nunca sobrescreve revendedor existente. */
+      return auth("signInWithPassword", perfil.email, dados.senha).then(function (existente) {
+        return getDoc("streaming_revendedores", existente.uid).then(function (doc) {
+          if (doc) throw new Error("Este e-mail já tem cadastro de revendedor. " +
+            "Use outro e-mail ou gerencie o revendedor existente na lista.");
+          return gravarPerfil(existente.uid).then(concluir);
+        });
+      }, function () {
+        throw new Error("Este e-mail já tem cadastro (com outra senha). " +
+          "Use outro e-mail para o novo revendedor.");
+      });
+    });
+  }
+
   function ligarRevendedores() {
     renderListaRevendedores();
+    renderFormNovoRevendedor();
     $("busca-rev").oninput = function () { buscaRevendedores = this.value; renderListaRevendedores(); };
+    $("btn-novo-revendedor").onclick = function () {
+      mostrarFormRevendedor = !mostrarFormRevendedor;
+      renderFormNovoRevendedor();
+    };
+  }
+
+
+  /* ---------------- DNS (revendedor e ADM) ----------------
+     Cada dono (revendedor ou ADM p/ avulsos) cadastra quantas DNS
+     quiser, na ordem de tentativa do app. streaming_dns/{dono} é
+     privado (só dono/ADM); ao salvar, o painel sincroniza a cópia
+     dnsItens nos clientes daquele dono — o app lê as DNS do próprio
+     revendedor do documento do MAC, sem mostrar endereço ao cliente. */
+  function nomeDonoDns(donoId) {
+    if (donoId === session.uid) return ehAdmin ? "Minhas DNS (ADM — clientes avulsos)" : "Minhas DNS";
+    var r = revendedores.filter(function (x) { return x.id === donoId; })[0];
+    return "DNS de " + (r ? (r.nome + (r.nomeMarca ? " · " + r.nomeMarca : "")) : donoId);
+  }
+  function abrirDns(donoId) {
+    view = "dns";
+    dnsEditDono = donoId;
+    dnsEditItens = null;
+    render();
+  }
+  function garantirDnsEdit() {
+    if (!dnsEditDono) dnsEditDono = session.uid;
+    if (dnsEditItens) return;
+    if (Object.prototype.hasOwnProperty.call(dnsPorDono, dnsEditDono)) {
+      dnsEditItens = L.normalizarListaDns(dnsPorDono[dnsEditDono])
+        .map(function (i) { return { nome: i.nome, url: i.url }; });
+      return;
+    }
+    dnsEditItens = [];
+    if (demo || dnsCarregando) return;
+    dnsCarregando = true;
+    var dono = dnsEditDono;
+    getDoc("streaming_dns", dono).then(function (doc) {
+      dnsPorDono[dono] = L.normalizarListaDns(doc && doc.itens);
+      if (dnsEditDono === dono) dnsEditItens = null;
+    }).catch(function (e) { alert(erroAmigavel(e)); })
+      .then(function () { dnsCarregando = false; if (view === "dns") render(); });
+  }
+  function viewDns() {
+    garantirDnsEdit();
+    var seletor = "";
+    if (ehAdmin) {
+      seletor = '<label>Gerenciar as DNS de</label><select id="dns-dono">' +
+        '<option value="' + esc(session.uid) + '"' +
+          (dnsEditDono === session.uid ? " selected" : "") +
+          '>Eu (ADM — clientes avulsos)</option>' +
+        revendedores.map(function (r) {
+          return '<option value="' + esc(r.id) + '"' +
+            (dnsEditDono === r.id ? " selected" : "") + ">" +
+            esc(r.nome + (r.nomeMarca ? " · " + r.nomeMarca : "")) + "</option>";
+        }).join("") + "</select>";
+    }
+    var linhas = (dnsEditItens || []).map(function (item, i) {
+      return '<div class="item-lista"><div class="row"><span class="pill pill-azul">' +
+        (i + 1) + "ª tentativa</span>" +
+        '<span class="muted small" id="dns-status-' + i + '"></span></div>' +
+        '<div class="grid2" style="margin-top:.5rem">' +
+        '<div><label>Nome (opcional)</label><input id="dns-nome-' + i +
+          '" maxlength="40" placeholder="Ex.: Principal" value="' + esc(item.nome) + '"></div>' +
+        '<div><label>Endereço DNS</label><input id="dns-url-' + i +
+          '" placeholder="http://servidor.com:8080" value="' + esc(item.url) + '"></div></div>' +
+        '<div class="row" style="margin-top:.5rem">' +
+        '<button class="btn" data-dns-sobe="' + i + '"' + (i === 0 ? " disabled" : "") + ">↑ Subir</button>" +
+        '<button class="btn" data-dns-desce="' + i + '"' +
+          (i === dnsEditItens.length - 1 ? " disabled" : "") + ">↓ Descer</button>" +
+        '<button class="btn" data-dns-testar="' + i + '">Testar se responde</button>' +
+        '<button class="btn btn-perigo" data-dns-remover="' + i + '">Remover</button>' +
+        "</div></div>";
+    }).join("");
+    return "<h1>" + esc(nomeDonoDns(dnsEditDono)) + "</h1>" +
+      '<div class="card">' + seletor +
+      '<p class="muted small">Adicione <b>quantas DNS quiser</b>. Quando o cliente abre o ' +
+      "aplicativo, ele procura as DNS <b>deste revendedor</b> e tenta <b>nesta ordem</b> " +
+      "até uma responder (failover). O endereço <b>não aparece</b> para o cliente no app. " +
+      "Ao salvar, a lista é aplicada aos clientes já cadastrados deste dono e aos próximos.</p>" +
+      (dnsCarregando ? '<p class="muted">Carregando DNS…</p>' : "") +
+      (linhas || '<p class="muted">Nenhuma DNS cadastrada. Sem DNS aqui, o app usa o ' +
+        "endereço da própria URL M3U de cada cliente.</p>") +
+      '<div class="grid2" style="margin-top:1rem">' +
+      '<div><label>Nome da nova DNS (opcional)</label>' +
+      '<input id="dns-novo-nome" maxlength="40" placeholder="Ex.: Reserva"></div>' +
+      '<div><label>Endereço da nova DNS</label>' +
+      '<input id="dns-novo-url" placeholder="http://servidor.com:8080"></div></div>' +
+      '<div class="row" style="margin-top:.8rem">' +
+      '<button class="btn" id="dns-adicionar">Adicionar DNS</button>' +
+      '<button class="btn btn-primario" id="dns-salvar">Salvar DNS</button></div>' +
+      '<p class="muted small">“Testar se responde” só confere se o endereço responde na ' +
+      "rede, sem enviar usuário/senha de cliente nenhum. Responder não garante que a " +
+      "lista do cliente esteja ativa nesse servidor.</p></div>";
+  }
+  function lerDnsEditDaTela() {
+    if (!dnsEditItens) return;
+    dnsEditItens = dnsEditItens.map(function (item, i) {
+      var nome = $("dns-nome-" + i), url = $("dns-url-" + i);
+      return { nome: nome ? nome.value : item.nome,
+               url: url ? url.value : item.url };
+    });
+  }
+  function ligarDns() {
+    var seletor = $("dns-dono");
+    if (seletor) seletor.onchange = function () { abrirDns(this.value); };
+    function ligar(attr, fn) {
+      Array.prototype.forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
+        b.onclick = function () { fn(parseInt(b.getAttribute(attr), 10)); };
+      });
+    }
+    ligar("data-dns-sobe", function (i) {
+      lerDnsEditDaTela(); dnsEditItens = L.moverDns(dnsEditItens, i, -1); render();
+    });
+    ligar("data-dns-desce", function (i) {
+      lerDnsEditDaTela(); dnsEditItens = L.moverDns(dnsEditItens, i, 1); render();
+    });
+    ligar("data-dns-remover", function (i) {
+      lerDnsEditDaTela();
+      if (!confirm("Remover esta DNS da lista? Salve para valer nos clientes.")) return;
+      dnsEditItens.splice(i, 1); render();
+    });
+    ligar("data-dns-testar", function (i) {
+      lerDnsEditDaTela();
+      var url = L.normalizarDns(dnsEditItens[i] && dnsEditItens[i].url);
+      var status = $("dns-status-" + i);
+      if (!url) { if (status) status.textContent = "Endereço inválido."; return; }
+      if (demo) { if (status) status.textContent = "Demonstração: teste de rede desligado."; return; }
+      if (status) status.textContent = "Testando…";
+      var controle = typeof AbortController !== "undefined" ? new AbortController() : null;
+      var timer = controle ? setTimeout(function () { controle.abort(); }, 8000) : null;
+      fetch(url, { mode: "no-cors", cache: "no-store",
+                   signal: controle ? controle.signal : undefined })
+        .then(function () {
+          if (timer) clearTimeout(timer);
+          var el = $("dns-status-" + i);
+          if (el) el.textContent = "Respondeu na rede ✓";
+        })
+        .catch(function () {
+          if (timer) clearTimeout(timer);
+          var el = $("dns-status-" + i);
+          if (el) el.textContent = "Não respondeu ✗";
+        });
+    });
+    $("dns-adicionar").onclick = function () {
+      lerDnsEditDaTela();
+      var nome = $("dns-novo-nome").value, url = $("dns-novo-url").value;
+      var erros = L.validarListaDns(dnsEditItens.concat([{ nome: nome, url: url }]));
+      if (erros.length) return alert(erros.join("\n"));
+      dnsEditItens.push({ nome: texto(nome), url: L.normalizarDns(url) });
+      render();
+    };
+    $("dns-salvar").onclick = function () {
+      lerDnsEditDaTela();
+      var erros = L.validarListaDns(dnsEditItens);
+      if (erros.length) return alert(erros.join("\n"));
+      salvarDns(dnsEditDono, L.normalizarListaDns(dnsEditItens));
+    };
+  }
+  function sincronizarDnsNosClientes(donoId, itens) {
+    if (demo) {
+      demoDados.clientes.forEach(function (c) {
+        if (c.revendedorId === donoId) c.dnsItens = itens;
+      });
+      return Promise.resolve(demoDados.clientes.filter(function (c) {
+        return c.revendedorId === donoId;
+      }).length);
+    }
+    return queryEquals("streaming_clientes", "revendedorId", donoId, 500)
+      .then(function (lista) {
+        var agora = Date.now();
+        var lotes = [];
+        for (var i = 0; i < lista.length; i += 400) {
+          lotes.push(lista.slice(i, i + 400).map(function (c) {
+            return writeUpdate("streaming_clientes", c.id,
+              { dnsItens: itens, updatedAtMillis: agora },
+              { mask: ["dnsItens", "updatedAtMillis"] });
+          }));
+        }
+        return lotes.reduce(function (cadeia, writes) {
+          return cadeia.then(function () { return commitWrites(writes); });
+        }, Promise.resolve()).then(function () { return lista.length; });
+      });
+  }
+  function salvarDns(donoId, itens) {
+    if (demo) {
+      demoDados.dns[donoId] = itens;
+      dnsPorDono = demoDados.dns;
+      return sincronizarDnsNosClientes(donoId, itens).then(function (n) {
+        aplicarDemo(); view = "dns"; dnsEditDono = donoId; dnsEditItens = null; render();
+        toast("DNS salvas e aplicadas a " + n + " cliente(s) (demonstração).");
+      });
+    }
+    updateDoc("streaming_dns", donoId, L.documentoDns(donoId, itens))
+      .then(function () {
+        dnsPorDono[donoId] = itens;
+        return sincronizarDnsNosClientes(donoId, itens);
+      })
+      .then(function (n) {
+        dnsEditItens = null;
+        toast("DNS salvas e aplicadas a " + n + " cliente(s) já cadastrado(s).");
+        render();
+      })
+      .catch(function (e) {
+        alert("Não consegui concluir: " + erroAmigavel(e) +
+          " Se as regras novas ainda não foram publicadas, publique e salve de novo.");
+      });
   }
 
   /* ---------------- Personalização / Minha marca ---------------- */
@@ -1229,9 +1770,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         "</span></div>" +
       '<div class="stats" style="margin-top:1rem">' +
       '<div class="stat"><div class="valor">' + num(eu.creditos) + '</div><div class="rotulo">Créditos</div></div>' +
-      '<div class="stat"><div class="valor">' + (eu.vencimentoMillis ? dataLabel(eu.vencimentoMillis) : "—") +
-      '</div><div class="rotulo">Vencimento do painel</div></div>' +
-      '<div class="stat"><div class="valor">' + L.diasRestantes(eu.vencimentoMillis) +
+      '<div class="stat"><div class="valor">' + vencimentoLabel(eu) +
+      '</div><div class="rotulo">' + (L.semVencimento(eu) ? "Painel liberado" : "Mensalidade vence") + '</div></div>' +
+      '<div class="stat"><div class="valor">' + (L.semVencimento(eu) ? "∞" : L.diasRestantes(eu.vencimentoMillis)) +
       '</div><div class="rotulo">Dias restantes</div></div></div>' +
       '<p class="muted small">Cadastro de usuário: ' + L.custoOperacao("cadastro", config, false) +
       " crédito(s) · Renovação: " + L.custoOperacao("renovacao", config, false) + " crédito(s).</p>" +

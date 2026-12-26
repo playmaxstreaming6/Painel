@@ -1,6 +1,6 @@
 {
-  "versionCode": 11,
-  "versionName": "2.2",
+  "versionCode": 12,
+  "versionName": "2.3",
   "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk",
-  "notas": "Max Streaming com links finais da conta nova do streaming e ativação pelo MAC com a marca do revendedor, no Firebase próprio do streaming (max-streaming-e26e7), separado das entregas."
+  "notas": "Vencimento da lista no rodapé, vencimento do aplicativo em Configurações, aba Jogos do dia, DNS do seu revendedor com failover automático e nome da lista na aba Playlist."
 }
