@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "2.3",
+  "versionCode": 13,
+  "versionName": "2.4",
   "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk",
-  "notas": "Vencimento da lista no rodapé, vencimento do aplicativo em Configurações, aba Jogos do dia, DNS do seu revendedor com failover automático e nome da lista na aba Playlist."
+  "notas": "Jogos do dia em banner paginado com setas, Playlist com nome da lista, MAC e chave, e vencimento de cada lista M3U."
 }
