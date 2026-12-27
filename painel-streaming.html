@@ -100,12 +100,29 @@
   .lista-compacta .detalhe{display:none}
   .so-lista{display:none}
   .lista-compacta .so-lista{display:inline}
+  .modal-fundo{position:fixed;inset:0;background:rgba(3,3,15,.72);z-index:60;
+    display:flex;align-items:flex-start;justify-content:center;padding:1rem;overflow:auto}
+  .modal-caixa{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--borda);
+    border-radius:16px;padding:1rem;width:min(560px,100%);margin-top:4vh;box-shadow:0 0 30px rgba(139,92,255,.35)}
+  .topo-menu{display:flex;align-items:flex-start;gap:.5rem}
+  .topo-menu .cresce{flex:1;min-width:0}
+  .sininho{position:relative;background:#1a1a3d;border:1px solid var(--borda);color:var(--texto);
+    border-radius:10px;padding:.35rem .55rem;cursor:pointer;font-size:1.05rem;line-height:1}
+  .sininho:hover{border-color:var(--azul)}
+  .sininho .contador{position:absolute;top:-7px;right:-7px;background:var(--vermelho);color:#fff;
+    border-radius:999px;font-size:.68rem;font-weight:800;padding:.08rem .38rem}
+  .sininho.nova{animation:sininho-pulsa 1s ease-in-out 3;border-color:var(--amarelo)}
+  @keyframes sininho-pulsa{50%{transform:scale(1.18);box-shadow:0 0 16px rgba(255,209,102,.8)}}
   .lista-compacta input[type="date"],.lista-compacta input[type="number"]{padding:.2rem .4rem;font-size:.8rem;border-radius:7px;width:auto!important;max-width:150px}
 </style>
 </head>
 <body>
 <div id="app" class="wrap"></div>
 <div id="toast" class="toast" hidden role="status"></div>
+<div id="modal" class="modal-fundo" hidden><div class="modal-caixa" role="dialog" aria-modal="true">
+<div class="row"><h2 class="grow" id="modal-titulo"></h2>
+<button type="button" class="btn" id="modal-fechar">Fechar</button></div>
+<div id="modal-corpo"></div></div></div>
 
 <script>
 /* Configuração pública do projeto Firebase do streaming
@@ -421,6 +438,29 @@ var StreamingLogic = (function () {
     return "nenhum";
   }
 
+  /* Notificações do ADM: pagamentos Pix aprovados (mensalidade
+     renovada / créditos comprados), mais recentes primeiro.
+     lidasAte = instante até onde o ADM já leu (guardado no navegador);
+     acima dele é não lida. Pendente/cancelado não notifica. */
+  function notificacoesPagamentos(pagamentos, revendedores, lidasAte) {
+    var nomes = {};
+    (revendedores || []).forEach(function (r) {
+      if (r && r.id) nomes[r.id] = String(r.nome || r.nomeMarca || r.email || "").trim();
+    });
+    return (pagamentos || [])
+      .filter(function (pg) { return pg && pg.status === "aprovado"; })
+      .map(function (pg) {
+        var quando = Number(pg.aprovadoEmMillis) || Number(pg.updatedAtMillis) ||
+          Number(pg.createdAtMillis) || 0;
+        return { id: pg.id || "", tipo: pg.tipo === "creditos" ? "creditos" : "mensalidade",
+          revendedor: nomes[pg.revendedorId] || "Revendedor",
+          valor: arredondarDinheiro(pg.valor) || 0,
+          quantidade: Math.floor(Number(pg.quantidade) || 0),
+          dias: Math.floor(Number(pg.dias) || 0),
+          quando: quando, lida: quando <= (Number(lidasAte) || 0) };
+      })
+      .sort(function (a, b) { return b.quando - a.quando; });
+  }
   function validarCliente(d) {
     var erros = [];
     if (!macValido(d.mac)) erros.push("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF).");
@@ -455,7 +495,8 @@ var StreamingLogic = (function () {
     ADMIN_RESET_MINUTOS: ADMIN_RESET_MINUTOS,
     documentoAdminReset: documentoAdminReset,
     adminResetEstado: adminResetEstado,
-    validarCliente: validarCliente
+    validarCliente: validarCliente,
+    notificacoesPagamentos: notificacoesPagamentos
   };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StreamingLogic;
@@ -499,7 +540,98 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var selecionados = {};
   var editandoId = null;   // MAC id em edição, "" = novo, null = form fechado
   var mostrarFormRevendedor = false;
-  var resetSenhaStatus = ""; // ADM: último status consultado da liberação // ADM: form "Adicionar revendedor"
+  var resetSenhaStatus = "";
+  /* Sininho do ADM: pagamentos aprovados; "lidas até" fica neste
+     navegador (por ADM), polling enquanto ele está logado. */
+  var notificacoes = [];
+  var notifTimer = null;
+  var notifConhecidas = null; // ids já vistos nesta sessão (aviso de nova)
+  var NOTIF_LIDAS_KEY = "maxstreaming_painel_notif_lidas_ate";
+  function notifLidasAte() {
+    try { return num(localStorage.getItem(NOTIF_LIDAS_KEY + "_" + (session && session.uid)), 0); }
+    catch (e) { return 0; }
+  }
+  function marcarNotificacoesLidas() {
+    var maior = notificacoes.reduce(function (m, n) { return Math.max(m, n.quando); }, 0);
+    if (!maior) return;
+    try { localStorage.setItem(NOTIF_LIDAS_KEY + "_" + (session && session.uid), String(maior)); } catch (e) {}
+    notificacoes.forEach(function (n) { n.lida = true; });
+  }
+  function naoLidas() { return notificacoes.filter(function (n) { return !n.lida; }).length; }
+  function htmlSininho() {
+    if (!ehAdmin) return "";
+    var qtd = naoLidas();
+    return '<button type="button" class="sininho" id="btn-sininho" title="Notificações de pagamento" ' +
+      'aria-label="Notificações de pagamento">🔔' +
+      (qtd ? '<span class="contador">' + (qtd > 99 ? "99+" : qtd) + "</span>" : "") + "</button>";
+  }
+  function atualizarSininho(nova) {
+    var b = $("btn-sininho"); if (!b) return;
+    var qtd = naoLidas();
+    b.innerHTML = "🔔" + (qtd ? '<span class="contador">' + (qtd > 99 ? "99+" : qtd) + "</span>" : "");
+    if (nova) { b.classList.remove("nova"); void b.offsetWidth; b.classList.add("nova"); }
+  }
+  function carregarNotificacoes() {
+    if (!ehAdmin || !session) return Promise.resolve();
+    var fonte = demo
+      ? Promise.resolve(demoDados.pagamentos || [])
+      : listCollection("streaming_pagamentos", 300);
+    return fonte.then(function (pags) {
+      notificacoes = L.notificacoesPagamentos(pags, revendedores, notifLidasAte());
+      var ids = {};
+      notificacoes.forEach(function (n) { ids[n.id] = true; });
+      if (notifConhecidas) {
+        var novas = notificacoes.filter(function (n) { return !notifConhecidas[n.id] && !n.lida; });
+        if (novas.length) {
+          var n0 = novas[0];
+          toast("🔔 Pagamento recebido: " + n0.revendedor + " — " +
+            (n0.tipo === "creditos" ? n0.quantidade + " crédito(s)" : "mensalidade") +
+            " (" + dinheiro(n0.valor) + ")");
+          atualizarSininho(true);
+          return;
+        }
+      }
+      notifConhecidas = ids;
+      atualizarSininho(false);
+    }).catch(function () { /* sininho nunca trava o painel */ });
+  }
+  function iniciarPollingNotificacoes() {
+    pararPollingNotificacoes();
+    if (!ehAdmin) return;
+    carregarNotificacoes();
+    if (typeof setInterval === "function") notifTimer = setInterval(carregarNotificacoes, 30000);
+  }
+  function pararPollingNotificacoes() {
+    if (notifTimer && typeof clearInterval === "function") clearInterval(notifTimer);
+    notifTimer = null;
+  }
+  function mostrarModal(titulo, corpoHtml) {
+    $("modal-titulo").textContent = titulo;
+    $("modal-corpo").innerHTML = corpoHtml;
+    $("modal").hidden = false;
+  }
+  function fecharModal() { $("modal").hidden = true; }
+  function abrirNotificacoes() {
+    var itens = notificacoes.length ? notificacoes.map(function (n) {
+      var titulo = n.tipo === "creditos"
+        ? "💳 " + esc(n.revendedor) + " comprou " + n.quantidade + " crédito(s)"
+        : "🔄 " + esc(n.revendedor) + " renovou a mensalidade" +
+          (n.dias ? " (" + n.dias + " dias)" : "");
+      var quando = n.quando
+        ? new Date(n.quando).toLocaleDateString("pt-BR") + " às " +
+          new Date(n.quando).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+        : "—";
+      return '<div class="item-lista"><div class="row"><span class="titulo grow">' + titulo + "</span>" +
+        (n.lida ? "" : '<span class="pill pill-amarelo">nova</span>') +
+        '<b>' + dinheiro(n.valor) + '</b></div>' +
+        '<div class="muted small">' + quando + "</div></div>";
+    }).join("")
+      : '<p class="muted">Nenhum pagamento ainda. Quando um revendedor pagar a mensalidade ' +
+        'ou comprar créditos pelo Pix, aparece aqui.</p>';
+    mostrarModal("🔔 Notificações de pagamento", itens);
+    marcarNotificacoesLidas();
+    atualizarSininho(false);
+  } // ADM: último status consultado da liberação // ADM: form "Adicionar revendedor"
   var carregando = false;
   var erroCarga = null;   // erro ao ler admins/dados (não decide a visão)
   var demoPapel = "revendedor";
@@ -845,6 +977,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         backgroundDataUrl: svgDemo("", "#0d0d24", "#8b5cff"), qrDataUrl: "", updatedAtMillis: agora },
       marcaAdm: { nomeMarca: "Max Streaming", logoDataUrl: svgDemo("Max Streaming", "#8b5cff", "#ff4fd8"),
         backgroundDataUrl: "", qrDataUrl: "", updatedAtMillis: agora },
+      pagamentos: [
+        { id: "demo-pag-1", revendedorId: "demo-rev-ana", tipo: "creditos", quantidade: 10,
+          dias: 0, valor: 50, status: "aprovado", aprovadoEmMillis: agora - 3600000 },
+        { id: "demo-pag-2", revendedorId: "demo-rev-ana", tipo: "mensalidade", quantidade: 0,
+          dias: 30, valor: 50, status: "aprovado", aprovadoEmMillis: agora - 86400000 },
+        { id: "demo-pag-3", revendedorId: "demo-rev-ana", tipo: "creditos", quantidade: 5,
+          dias: 0, valor: 25, status: "pendente", aprovadoEmMillis: 0 }
+      ],
       config: { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 50,
         mensalidadeDias: 30, creditoValor: 5, servidorUrl: "https://demo.exemplo.com" }
     };
@@ -883,7 +1023,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 
   /* ---------------- carga de dados ---------------- */
   function carregarTudo() {
-    if (demo) { aplicarDemo(); render(); return Promise.resolve(); }
+    if (demo) { aplicarDemo(); render(); iniciarPollingNotificacoes(); return Promise.resolve(); }
     carregando = true; erroCarga = null; render();
     /* ADM é decidido a cada carga lendo admins/{uid} com o token da
        sessão (nada fica cacheado): documento existe = ADM; 404 =
@@ -915,12 +1055,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (!ehAdmin && eu) return sincronizarStatusPainel(session.uid, eu).catch(function () {});
     }).catch(function (e) {
       erroCarga = erroAmigavel(e);
-    }).then(function () { carregando = false; render(); });
+    }).then(function () { carregando = false; render(); iniciarPollingNotificacoes(); });
   }
   function sair() {
     if (demo) { location.search = ""; return; }
     session = null; salvarSessao();
     ehAdmin = false; eu = null; marca = {}; clientes = []; revendedores = [];
+    pararPollingNotificacoes(); notificacoes = []; notifConhecidas = null;
     dnsPorDono = {}; dnsEditDono = null; dnsEditItens = null; dnsEditandoIndice = null;
     render();
   }
@@ -1008,8 +1149,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<button class="btn btn-verde" data-pix="creditos">Comprar crédito</button></div>';
     $("app").innerHTML =
       '<div class="layout"><aside class="menu">' +
+        '<div class="topo-menu"><div class="cresce">' +
         '<div class="marca-nome">' + esc(nomeMarcaAtual()) + "</div>" +
         '<div class="sub">' + (ehAdmin ? "Painel do administrador" : "Painel do revendedor") + "</div>" +
+        "</div>" + htmlSininho() + "</div>" +
         "<nav>" + itens.map(function (it) {
           return '<button class="item' + (view === it[0] ? " ativo" : "") +
             '" data-view="' + it[0] + '">' + it[1] + "</button>";
@@ -1024,6 +1167,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         if (view !== "dns") { dnsEditDono = null; dnsEditItens = null; dnsEditandoIndice = null; } render(); };
     });
     $("btn-sair").onclick = sair;
+    var sin = $("btn-sininho");
+    if (sin) sin.onclick = function () { carregarNotificacoes().then(abrirNotificacoes); };
+    var mf = $("modal-fechar"); if (mf) mf.onclick = fecharModal;
+    var md = $("modal"); if (md) md.onclick = function (e) { if (e.target === md) fecharModal(); };
     var rec = $("btn-recarregar") || $("btn-verificar");
     if (rec) rec.onclick = function () { carregarTudo(); };
     Array.prototype.forEach.call(document.querySelectorAll("[data-pix]"), function (b) {
