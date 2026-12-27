@@ -482,6 +482,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var marca = {};          // streaming_marcas/{uid}
   var config = { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 0,
     mensalidadeDias: 30, creditoValor: 0, servidorUrl: "" };
+  /* Endereço certo do Worker de pagamentos (para conferir na tela do ADM
+     e na mensagem de erro quando a conexão com ele falha). */
+  var SERVIDOR_URL_ESPERADA = "https://maxstreaming-servidor.maxxnummer6.workers.dev";
   var pixAberto = null;    // {tipo:"mensalidade"|"creditos"} tela Pix aberta
   var pixTimer = null;     // conferência automática do pagamento
   var clientes = [];       // meus clientes (revendedor ou avulsos do ADM)
@@ -555,6 +558,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (/FAILED_PRECONDITION/.test(msg)) return "Os dados mudaram no servidor (saldo ou cliente). Atualize a página e tente de novo.";
     if (/PERMISSION_DENIED|insufficient permissions/i.test(msg))
       return "Sem permissão no servidor. Confira: regras novas publicadas, painel ativo, dentro do vencimento e créditos suficientes.";
+    /* Erro já montado pelo servidorFetch com o endereço tentado: mostra inteiro. */
+    if (msg.indexOf("Sem conexão com o servidor de pagamentos") === 0) return msg;
     if (/Failed to fetch|NetworkError/i.test(msg)) return "Sem conexão com o servidor. Confira a internet e tente de novo.";
     return msg.length <= 300 ? msg : "Erro do servidor. Tente novamente.";
   }
@@ -1233,11 +1238,21 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     };
   }
   function servidorFetch(caminho, opcoes) {
+    var base = texto(config.servidorUrl).replace(/\/+$/, "");
     return tokenFresco().then(function (token) {
-      return fetch(config.servidorUrl.replace(/\/+$/, "") + caminho, {
+      return fetch(base + caminho, {
         method: (opcoes && opcoes.method) || "GET",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: opcoes && opcoes.body ? JSON.stringify(opcoes.body) : undefined
+      }).catch(function () {
+        /* Falha de rede/CORS/endereço errado: mostra o endereço tentado
+           para o ADM conferir letra por letra na configuração. */
+        throw new Error("Sem conexão com o servidor de pagamentos.\n" +
+          "Endereço tentado: " + (base || "(vazio)") + "\n" +
+          "Confira em ADM → Custos e preços se o endereço está exatamente " +
+          SERVIDOR_URL_ESPERADA + " (barra no fim não importa) e salve. " +
+          "Se já estiver assim, confira a internet e tente de novo — " +
+          "o servidor pode estar fora do ar nesse endereço.");
       });
     }).then(function (resp) {
       return resp.json().catch(function () { return {}; }).then(function (json) {
@@ -2242,13 +2257,53 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         config.creditoValor + '"></div>' +
       "</div>" +
       '<label>Endereço do servidor de pagamentos (URL do Worker)</label>' +
-      '<input id="cfg-servidor-url" placeholder="https://maxstreaming-pagamentos.SEU-USUARIO.workers.dev" value="' +
+      '<input id="cfg-servidor-url" placeholder="' + SERVIDOR_URL_ESPERADA + '" value="' +
         esc(config.servidorUrl) + '">' +
-      '<p class="muted small">Só o endereço (começando com https://). Nunca cole aqui o token ' +
+      '<p class="muted small">O endereço certo é <b>' + SERVIDOR_URL_ESPERADA + "</b> " +
+      "(barra no fim não importa). Só o endereço (começando com https://). Nunca cole aqui o token " +
       "do Mercado Pago nem senha nenhuma — eles ficam só nos segredos do Worker.</p>" +
+      '<button class="btn btn-bloco" id="cfg-testar-servidor">Testar servidor</button>' +
+      '<p class="muted small" id="cfg-teste-resultado" hidden></p>' +
       '<button class="btn btn-primario btn-bloco" id="cfg-salvar">Salvar custos e preços</button></div>';
   }
   function ligarConfig() {
+    $("cfg-testar-servidor").onclick = function () {
+      var botao = $("cfg-testar-servidor"), resultado = $("cfg-teste-resultado");
+      var base = texto($("cfg-servidor-url").value).replace(/\/+$/, "");
+      function mostrar(msg) { resultado.textContent = msg; resultado.hidden = false; }
+      if (!base || !L.servidorUrlOk(base))
+        return mostrar("❌ Endereço vazio ou inválido. O certo é " +
+          SERVIDOR_URL_ESPERADA + " (barra no fim não importa).");
+      botao.disabled = true; botao.textContent = "Testando…";
+      mostrar("Testando " + base + "/health …");
+      var controle = typeof AbortController !== "undefined" ? new AbortController() : null;
+      var timer = controle ? setTimeout(function () { controle.abort(); }, 10000) : null;
+      fetch(base + "/health", controle ? { signal: controle.signal } : undefined)
+        .then(function (resp) {
+          return resp.json().catch(function () { return {}; }).then(function (json) {
+            if (resp.ok && json.ok === true)
+              mostrar("✅ Servidor respondeu OK em " + base + "." +
+                (base !== texto(config.servidorUrl).replace(/\/+$/, "")
+                  ? " Atenção: esse endereço ainda não está salvo — clique em " +
+                    "“Salvar custos e preços” para valer na compra."
+                  : " É esse endereço salvo que a compra de créditos usa."));
+            else
+              mostrar("❌ O endereço " + base + " respondeu " + resp.status +
+                ", mas não é o servidor de pagamentos esperado. Confira se está exatamente " +
+                SERVIDOR_URL_ESPERADA + ".");
+          });
+        })
+        .catch(function () {
+          mostrar("❌ Sem conexão com " + base + ". Confira se o endereço está exatamente " +
+            SERVIDOR_URL_ESPERADA + " (barra no fim não importa), confira a internet " +
+            "e tente de novo. Se já estiver assim, o Worker pode não estar publicado " +
+            "nesse endereço.");
+        })
+        .then(function () {
+          if (timer) clearTimeout(timer);
+          botao.disabled = false; botao.textContent = "Testar servidor";
+        });
+    };
     $("cfg-salvar").onclick = function () {
       var cad = parseInt($("cfg-cadastro").value, 10);
       var ren = parseInt($("cfg-renovacao").value, 10);
