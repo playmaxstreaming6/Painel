@@ -102,8 +102,20 @@
   .lista-compacta .so-lista{display:inline}
   .modal-fundo{position:fixed;inset:0;background:rgba(3,3,15,.72);z-index:60;
     display:flex;align-items:flex-start;justify-content:center;padding:1rem;overflow:auto}
+  /* Sem isto, o display:flex acima vence o atributo hidden e a caixa
+     vazia fica aberta por cima do painel (erro visto no celular). */
+  .modal-fundo[hidden]{display:none}
   .modal-caixa{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--borda);
-    border-radius:16px;padding:1rem;width:min(560px,100%);margin-top:4vh;box-shadow:0 0 30px rgba(139,92,255,.35)}
+    border-radius:16px;padding:1rem;width:min(560px,100%);margin-top:4vh;box-shadow:0 0 30px rgba(139,92,255,.35);
+    color:var(--texto);max-height:88vh;max-height:88dvh;overflow:auto}
+  #modal-titulo{color:var(--texto);min-width:0}
+  #modal-corpo{color:var(--texto)}
+  #modal-corpo .item-lista .titulo{overflow-wrap:anywhere}
+  @media(max-width:600px){
+    .modal-fundo{padding:.6rem}
+    .modal-caixa{margin-top:2vh;padding:.85rem}
+    #modal-titulo{font-size:1rem}
+  }
   .topo-menu{display:flex;align-items:flex-start;gap:.5rem}
   .topo-menu .cresce{flex:1;min-width:0}
   .sininho{position:relative;background:#1a1a3d;border:1px solid var(--borda);color:var(--texto);
@@ -583,10 +595,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (notifConhecidas) {
         var novas = notificacoes.filter(function (n) { return !notifConhecidas[n.id] && !n.lida; });
         if (novas.length) {
-          var n0 = novas[0];
-          toast("🔔 Pagamento recebido: " + n0.revendedor + " — " +
-            (n0.tipo === "creditos" ? n0.quantidade + " crédito(s)" : "mensalidade") +
-            " (" + dinheiro(n0.valor) + ")");
+          /* Sem mensagem na tela (pedido do Maxx): só o sininho
+             com o contador avisa. */
           atualizarSininho(true);
           return;
         }
@@ -605,12 +615,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (notifTimer && typeof clearInterval === "function") clearInterval(notifTimer);
     notifTimer = null;
   }
+  var modalAberto = false;
   function mostrarModal(titulo, corpoHtml) {
     $("modal-titulo").textContent = titulo;
     $("modal-corpo").innerHTML = corpoHtml;
     $("modal").hidden = false;
+    modalAberto = true;
   }
-  function fecharModal() { $("modal").hidden = true; }
+  function fecharModal() { $("modal").hidden = true; modalAberto = false; }
   function abrirNotificacoes() {
     var itens = notificacoes.length ? notificacoes.map(function (n) {
       var titulo = n.tipo === "creditos"
@@ -1168,7 +1180,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     });
     $("btn-sair").onclick = sair;
     var sin = $("btn-sininho");
-    if (sin) sin.onclick = function () { carregarNotificacoes().then(abrirNotificacoes); };
+    if (sin) sin.onclick = function () {
+      abrirNotificacoes(); // abre na hora com o que já tem
+      carregarNotificacoes().then(function () { if (modalAberto) abrirNotificacoes(); });
+    };
     var mf = $("modal-fechar"); if (mf) mf.onclick = fecharModal;
     var md = $("modal"); if (md) md.onclick = function (e) { if (e.target === md) fecharModal(); };
     var rec = $("btn-recarregar") || $("btn-verificar");
