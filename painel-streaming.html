@@ -452,6 +452,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var dnsPorDono = {};     // uid -> [{nome,url}] (streaming_dns/{uid})
   var dnsEditDono = null;  // dono em edição na tela DNS
   var dnsEditItens = null; // cópia em edição (ordem = tentativa no app)
+  var dnsEditandoIndice = null; // DNS aberta p/ ver/editar no lugar (null = só lista)
   var dnsCarregando = false;
   var buscaClientes = "", buscaRevendedores = "";
   var selecionados = {};
@@ -859,7 +860,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (demo) { location.search = ""; return; }
     session = null; salvarSessao();
     ehAdmin = false; eu = null; marca = {}; clientes = []; revendedores = [];
-    dnsPorDono = {}; dnsEditDono = null; dnsEditItens = null;
+    dnsPorDono = {}; dnsEditDono = null; dnsEditItens = null; dnsEditandoIndice = null;
     render();
   }
 
@@ -956,7 +957,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       "</main></div>";
     Array.prototype.forEach.call(document.querySelectorAll("[data-view]"), function (b) {
       b.onclick = function () { view = b.getAttribute("data-view"); editandoId = null;
-        if (view !== "dns") { dnsEditDono = null; dnsEditItens = null; } render(); };
+        if (view !== "dns") { dnsEditDono = null; dnsEditItens = null; dnsEditandoIndice = null; } render(); };
     });
     $("btn-sair").onclick = sair;
     var rec = $("btn-recarregar") || $("btn-verificar");
@@ -1672,6 +1673,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     view = "dns";
     dnsEditDono = donoId;
     dnsEditItens = null;
+    dnsEditandoIndice = null;
     render();
   }
   function garantirDnsEdit() {
@@ -1707,18 +1709,38 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         }).join("") + "</select>";
     }
     var linhas = (dnsEditItens || []).map(function (item, i) {
-      return '<div class="item-lista"><div class="row"><span class="pill pill-azul">' +
+      var editando = dnsEditandoIndice === i;
+      var cabecalho = '<div class="item-lista"><div class="row"><span class="pill pill-azul">' +
         (i + 1) + "ª tentativa</span>" +
-        '<span class="muted small" id="dns-status-' + i + '"></span></div>' +
+        '<span class="muted small" id="dns-status-' + i + '"></span></div>';
+      if (!editando) {
+        /* Ver: a DNS já cadastrada aparece escrita, com botão Editar
+           para trocar o endereço no mesmo lugar (mesma posição). */
+        return cabecalho +
+          '<p style="margin:.5rem 0 .15rem"><b>' +
+            esc(item.nome || ("DNS " + (i + 1))) + "</b></p>" +
+          '<p class="muted" style="margin:0;word-break:break-all">' + esc(item.url) + "</p>" +
+          '<div class="row" style="margin-top:.5rem">' +
+          '<button class="btn btn-primario" data-dns-editar="' + i + '">👁 Ver / ✏️ Editar</button>' +
+          '<button class="btn" data-dns-sobe="' + i + '"' + (i === 0 ? " disabled" : "") + ">↑ Subir</button>" +
+          '<button class="btn" data-dns-desce="' + i + '"' +
+            (i === dnsEditItens.length - 1 ? " disabled" : "") + ">↓ Descer</button>" +
+          '<button class="btn" data-dns-testar="' + i + '">Testar se responde</button>' +
+          '<button class="btn btn-perigo" data-dns-remover="' + i + '">Remover</button>' +
+          "</div></div>";
+      }
+      return cabecalho +
+        '<p class="muted small" style="margin:.5rem 0 0">Apague o endereço antigo, escreva o novo ' +
+        "e toque em <b>Salvar esta DNS</b> — ela fica na <b>mesma posição</b> (" +
+        (i + 1) + "ª tentativa) e já vale para os clientes.</p>" +
         '<div class="grid2" style="margin-top:.5rem">' +
         '<div><label>Nome (opcional)</label><input id="dns-nome-' + i +
           '" maxlength="40" placeholder="Ex.: Principal" value="' + esc(item.nome) + '"></div>' +
         '<div><label>Endereço DNS</label><input id="dns-url-' + i +
           '" placeholder="http://servidor.com:8080" value="' + esc(item.url) + '"></div></div>' +
         '<div class="row" style="margin-top:.5rem">' +
-        '<button class="btn" data-dns-sobe="' + i + '"' + (i === 0 ? " disabled" : "") + ">↑ Subir</button>" +
-        '<button class="btn" data-dns-desce="' + i + '"' +
-          (i === dnsEditItens.length - 1 ? " disabled" : "") + ">↓ Descer</button>" +
+        '<button class="btn btn-primario" data-dns-confirmar="' + i + '">Salvar esta DNS</button>' +
+        '<button class="btn" data-dns-cancelar-edicao="' + i + '">Cancelar</button>' +
         '<button class="btn" data-dns-testar="' + i + '">Testar se responde</button>' +
         '<button class="btn btn-perigo" data-dns-remover="' + i + '">Remover</button>' +
         "</div></div>";
@@ -1735,7 +1757,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<p class="muted small">Adicione <b>quantas DNS quiser</b>. Quando o cliente abre o ' +
       "aplicativo, ele procura as DNS <b>deste revendedor</b> e tenta <b>nesta ordem</b> " +
       "até uma responder (failover). O endereço <b>não aparece</b> para o cliente no app. " +
-      "Ao salvar, a lista é aplicada aos clientes já cadastrados deste dono e aos próximos.</p>" +
+      "Ao salvar, a lista é aplicada aos clientes já cadastrados deste dono e aos próximos. " +
+      "Para <b>ver ou trocar uma DNS que já está cadastrada</b> (ex.: a DNS mudou), toque em " +
+      "<b>👁 Ver / ✏️ Editar</b> nela, apague a antiga, escreva a nova no lugar e salve.</p>" +
       (dnsCarregando ? '<p class="muted">Carregando DNS…</p>' : "") +
       (linhas || '<p class="muted">Nenhuma DNS cadastrada. Sem DNS aqui, o app usa o ' +
         "endereço da própria URL M3U de cada cliente.</p>") +
@@ -1764,13 +1788,29 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (seletor) seletor.onchange = function () { abrirDns(this.value); };
     var voltar = $("dns-voltar-revendedores");
     if (voltar) voltar.onclick = function () {
-      view = "revendedores"; dnsEditDono = null; dnsEditItens = null; render();
+      view = "revendedores"; dnsEditDono = null; dnsEditItens = null; dnsEditandoIndice = null; render();
     };
     function ligar(attr, fn) {
       Array.prototype.forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
         b.onclick = function () { fn(parseInt(b.getAttribute(attr), 10)); };
       });
     }
+    ligar("data-dns-editar", function (i) {
+      dnsEditandoIndice = i; render();
+      var campo = $("dns-url-" + i);
+      if (campo && campo.focus) { campo.focus(); if (campo.select) campo.select(); }
+    });
+    ligar("data-dns-cancelar-edicao", function () {
+      dnsEditandoIndice = null; render(); // descarta o que foi digitado
+    });
+    ligar("data-dns-confirmar", function (i) {
+      lerDnsEditDaTela();
+      var erros = L.validarListaDns(dnsEditItens);
+      if (erros.length) return alert(erros.join("\n"));
+      dnsEditItens = L.normalizarListaDns(dnsEditItens); // mesma posição, endereço novo
+      dnsEditandoIndice = null;
+      salvarDns(dnsEditDono, dnsEditItens);
+    });
     ligar("data-dns-sobe", function (i) {
       lerDnsEditDaTela(); dnsEditItens = L.moverDns(dnsEditItens, i, -1); render();
     });
@@ -1780,7 +1820,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     ligar("data-dns-remover", function (i) {
       lerDnsEditDaTela();
       if (!confirm("Remover esta DNS da lista? Salve para valer nos clientes.")) return;
-      dnsEditItens.splice(i, 1); render();
+      dnsEditItens.splice(i, 1); dnsEditandoIndice = null; render();
     });
     ligar("data-dns-testar", function (i) {
       lerDnsEditDaTela();
@@ -1849,7 +1889,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       demoDados.dns[donoId] = itens;
       dnsPorDono = demoDados.dns;
       return sincronizarDnsNosClientes(donoId, itens).then(function (n) {
-        aplicarDemo(); view = "dns"; dnsEditDono = donoId; dnsEditItens = null; render();
+        aplicarDemo(); view = "dns"; dnsEditDono = donoId; dnsEditItens = null; dnsEditandoIndice = null; render();
         toast("DNS salvas e aplicadas a " + n + " cliente(s) (demonstração).");
       });
     }
@@ -1859,7 +1899,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         return sincronizarDnsNosClientes(donoId, itens);
       })
       .then(function (n) {
-        dnsEditItens = null;
+        dnsEditItens = null; dnsEditandoIndice = null;
         toast("DNS salvas e aplicadas a " + n + " cliente(s) já cadastrado(s).");
         render();
       })
