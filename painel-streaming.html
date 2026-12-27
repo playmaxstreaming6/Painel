@@ -168,12 +168,56 @@ var StreamingLogic = (function () {
     if (!cliente.licencaVencimentoMillis || cliente.licencaVencimentoMillis <= agora) return "vencida";
     return "ativa";
   }
-  /* Custo em créditos da operação. ADM não consome. */
-  function custoOperacao(tipo, config, ehAdmin) {
+  /* Custo em créditos da operação. ADM não consome. Plano
+     MENSALIDADE também não: créditos aparecem como infinito (∞) e
+     o saldo guardado fica intacto — ele volta a valer (e a debitar)
+     se o ADM voltar o revendedor para SEM VENCIMENTO. Só o plano
+     sem vencimento debita do saldo. */
+  function custoOperacao(tipo, config, ehAdmin, rev) {
     if (ehAdmin) return 0;
+    if (rev && !semVencimento(rev)) return 0;
     var c = config || {};
     var v = tipo === "cadastro" ? c.custoCadastro : c.custoRenovacao;
     return typeof v === "number" && isFinite(v) && v >= 0 ? Math.floor(v) : 1;
+  }
+  /* Créditos como aparecem no painel: mensalidade = ∞, sem
+     vencimento = saldo guardado. */
+  function creditosLabel(rev) {
+    if (!rev) return "0";
+    return semVencimento(rev) ? String(Math.floor(Number(rev.creditos) || 0)) : "∞";
+  }
+  /* Aviso do painel do revendedor:
+     - mensalidade vencida -> "vencido" (vermelho, clientes cortados)
+     - mensalidade vencendo em até 5 dias -> "vence-em-5" (amarelo)
+     - sem vencimento com 5 créditos ou menos -> "credito-baixo" */
+  function avisoPainel(rev, agora) {
+    agora = agora || Date.now();
+    if (!rev || rev.ativo !== true) return null;
+    if (semVencimento(rev)) {
+      var saldo = Math.floor(Number(rev.creditos) || 0);
+      return saldo <= 5 ? { tipo: "credito-baixo", creditos: saldo } : null;
+    }
+    if (!rev.vencimentoMillis || rev.vencimentoMillis <= agora)
+      return { tipo: "vencido", dias: 0 };
+    var dias = diasRestantes(rev.vencimentoMillis, agora);
+    return dias <= 5 ? { tipo: "vence-em-5", dias: dias } : null;
+  }
+  /* Status do painel do dono, sincronizado em cada cliente: é daqui
+     que o app sabe cortar todos os clientes quando o painel vence
+     (as regras conferem esses campos contra o documento do
+     revendedor, então não dá para forjar). ADM avulso: "adm". */
+  function statusPainelCliente(rev) {
+    if (!rev) return { painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true };
+    return { painelPlanoTipo: tipoPlano(rev),
+             painelVencimentoMillis: semVencimento(rev) ? 0 : (Number(rev.vencimentoMillis) || 0),
+             painelAtivo: rev.ativo === true };
+  }
+  function painelCortaCliente(cliente, agora) {
+    agora = agora || Date.now();
+    if (!cliente || !cliente.painelPlanoTipo || cliente.painelPlanoTipo === "adm") return false;
+    if (cliente.painelAtivo === false) return true;
+    return cliente.painelPlanoTipo === "mensalidade" &&
+      (!cliente.painelVencimentoMillis || cliente.painelVencimentoMillis <= agora);
   }
   function podePagar(saldo, custo) {
     return typeof saldo === "number" && saldo >= custo;
@@ -364,7 +408,9 @@ var StreamingLogic = (function () {
     tipoPlano: tipoPlano, semVencimento: semVencimento,
     estadoRevendedor: estadoRevendedor, diasRestantes: diasRestantes,
     renovacaoMillis: renovacaoMillis, licencaEstado: licencaEstado,
-    custoOperacao: custoOperacao, podePagar: podePagar,
+    custoOperacao: custoOperacao, creditosLabel: creditosLabel,
+    avisoPainel: avisoPainel, statusPainelCliente: statusPainelCliente,
+    painelCortaCliente: painelCortaCliente, podePagar: podePagar,
     aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
     validarNovoRevendedor: validarNovoRevendedor,
     perfilRevendedorManual: perfilRevendedorManual,
@@ -478,6 +524,46 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
   function meuEstado() { return ehAdmin ? "ativo" : L.estadoRevendedor(eu); }
   function podeOperar() { return ehAdmin || meuEstado() === "ativo"; }
+  function creditosLabel(r) { return L.creditosLabel(r); }
+  function custoAtual(tipo) { return L.custoOperacao(tipo, config, ehAdmin, eu); }
+  function custoBotao(tipo) {
+    if (ehAdmin) return "";
+    if (eu && !L.semVencimento(eu)) return " (∞)";
+    var c = custoAtual(tipo);
+    return " (" + c + " crédito" + (c === 1 ? "" : "s") + ")";
+  }
+  /* Grava o status do painel do dono em todos os clientes dele que
+     estiverem desatualizados (é o que o app lê para cortar/reativar). */
+  function sincronizarStatusPainel(donoId, rev) {
+    var status = L.statusPainelCliente(rev);
+    function desatualizado(c) {
+      return c.painelPlanoTipo !== status.painelPlanoTipo ||
+        num(c.painelVencimentoMillis) !== status.painelVencimentoMillis ||
+        c.painelAtivo !== status.painelAtivo;
+    }
+    if (demo) {
+      demoDados.clientes.forEach(function (c) {
+        if (c.revendedorId === donoId) Object.assign(c, status);
+      });
+      return Promise.resolve();
+    }
+    return queryEquals("streaming_clientes", "revendedorId", donoId, 500)
+      .then(function (lista) {
+        var agora = Date.now();
+        var alvo = lista.filter(desatualizado);
+        var lotes = [];
+        for (var i = 0; i < alvo.length; i += 400) {
+          lotes.push(alvo.slice(i, i + 400).map(function (c) {
+            return writeUpdate("streaming_clientes", c.id,
+              Object.assign({}, status, { updatedAtMillis: agora }),
+              { mask: ["painelPlanoTipo", "painelVencimentoMillis", "painelAtivo", "updatedAtMillis"] });
+          }));
+        }
+        return lotes.reduce(function (cadeia, writes) {
+          return cadeia.then(function () { return commitWrites(writes); });
+        }, Promise.resolve());
+      });
+  }
 
   /* ---------------- Firebase REST (padrão do painel de entregas) ---------------- */
   function docsBase() {
@@ -653,9 +739,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       adminReset: {},
       revendedores: [
         { id: "demo-rev-ana", nome: "Ana Exemplo", email: "ana@exemplo.com", nomeMarca: "Stream da Ana",
-          creditos: 12, planoTipo: "mensalidade", vencimentoMillis: agora + 20 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
+          creditos: 12, planoTipo: "mensalidade", vencimentoMillis: agora + 4 * L.DIA, ativo: true, createdAtMillis: agora - 40 * L.DIA },
         { id: "demo-rev-elisa", nome: "Elisa Exemplo", email: "elisa@exemplo.com", nomeMarca: "Elisa Stream",
-          creditos: 30, planoTipo: "sem_vencimento", vencimentoMillis: 0, ativo: true, createdAtMillis: agora - 60 * L.DIA },
+          creditos: 5, planoTipo: "sem_vencimento", vencimentoMillis: 0, ativo: true, createdAtMillis: agora - 60 * L.DIA },
         { id: "demo-rev-bruno", nome: "Bruno Exemplo", email: "bruno@exemplo.com", nomeMarca: "Bruno Play",
           creditos: 0, planoTipo: "mensalidade", vencimentoMillis: 0, ativo: false, createdAtMillis: agora - 1 * L.DIA },
         { id: "demo-rev-carla", nome: "Carla Exemplo", email: "carla@exemplo.com", nomeMarca: "Carla TV",
@@ -668,16 +754,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
             { nome: "Principal", url: "https://dns1.exemplo.com" },
             { nome: "Reserva", url: "http://dns2.exemplo.com:8080" }],
           licencaVencimentoMillis: agora + 25 * L.DIA,
+          painelPlanoTipo: "mensalidade", painelVencimentoMillis: agora + 4 * L.DIA, painelAtivo: true,
           ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA },
         { id: "112233445566", mac: "11:22:33:44:55:66", revendedorId: "demo-rev-ana",
           nomeCliente: "Cliente Dois (fictício)", nomePlaylist: "Lista Filmes",
           urlM3u: "https://exemplo.com/filmes.m3u", licencaVencimentoMillis: agora - 1 * L.DIA,
+          painelPlanoTipo: "mensalidade", painelVencimentoMillis: agora + 4 * L.DIA, painelAtivo: true,
           ativo: true, createdAtMillis: agora - 31 * L.DIA, updatedAtMillis: agora - 31 * L.DIA },
         { id: "FFEEDDCCBBAA", mac: "FF:EE:DD:CC:BB:AA", revendedorId: "demo-adm",
           nomeCliente: "Cliente Avulso (fictício)", nomePlaylist: "Max Streaming",
           urlM3u: "https://exemplo.com/avulso.m3u",
           dnsItens: [{ nome: "Max Streaming", url: "https://dns-max.exemplo.com" }],
           licencaVencimentoMillis: agora + 300 * L.DIA,
+          painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true,
           ativo: true, createdAtMillis: agora - 65 * L.DIA, updatedAtMillis: agora - 65 * L.DIA }
       ],
       dns: {
@@ -741,6 +830,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       revendedores = r[5].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       if (ehAdmin && view === "usuarios") view = "revendedores";
       if (!ehAdmin && (view === "revendedores" || view === "config")) view = "usuarios";
+    }).then(function () {
+      /* Sincroniza o status do painel nos meus clientes (clientes
+         antigos, de antes desse campo, passam a cortar no vencimento;
+         painel renovado reativa todos). Falha aqui não trava a tela. */
+      if (!ehAdmin && eu) return sincronizarStatusPainel(session.uid, eu).catch(function () {});
     }).catch(function (e) {
       erroCarga = erroAmigavel(e);
     }).then(function () { carregando = false; render(); });
@@ -804,7 +898,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     var estado = meuEstado();
     var rodape = ehAdmin
       ? "Administrador<br>" + esc(session.email)
-      : "Créditos: <b>" + num(eu && eu.creditos) + "</b><br>Painel: " +
+      : "Créditos: <b>" + creditosLabel(eu) + "</b><br>Painel: " +
         (eu ? vencimentoLabel(eu) : "—") +
         "<br>" + esc(session.email);
     var aviso = "";
@@ -818,10 +912,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         "O administrador ainda não ativou seu painel. Você já pode deixar sua marca pronta em Personalização. " +
         'Se você é o administrador ou já foi aprovado, toque em ' +
         '<button class="btn" id="btn-verificar">Verificar acesso de novo</button></div>';
-    if (!ehAdmin && estado === "vencido")
-      aviso += '<div class="aviso aviso-erro"><b>Seu painel venceu</b> em ' + dataLabel(eu.vencimentoMillis) +
-        ". Cadastros e renovações estão pausados até o administrador renovar seu acesso. " +
+    var avisoP = !ehAdmin ? L.avisoPainel(eu) : null;
+    if (avisoP && avisoP.tipo === "vencido")
+      aviso += '<div class="aviso aviso-erro"><b>Painel vencido</b> em ' + dataLabel(eu.vencimentoMillis) +
+        ". A ativação de todos os seus clientes foi cortada e cadastros/renovações estão pausados " +
+        "até o administrador renovar seu painel — renovando, todos voltam. " +
         "Seus usuários e dados continuam aqui.</div>";
+    else if (avisoP && avisoP.tipo === "vence-em-5")
+      aviso += '<div class="aviso"><b>Seu painel vence em ' + avisoP.dias +
+        (avisoP.dias === 1 ? " dia" : " dias") + "</b> (" + dataLabel(eu.vencimentoMillis) +
+        "). Renove com o administrador para não cortar a ativação dos seus clientes.</div>";
+    else if (avisoP && avisoP.tipo === "credito-baixo")
+      aviso += '<div class="aviso"><b>Crédito baixo, faça a sua recarga.</b> ' +
+        "Seu saldo é de " + avisoP.creditos + " crédito(s).</div>";
     $("app").innerHTML =
       '<div class="layout"><aside class="menu">' +
         '<div class="marca-nome">' + esc(nomeMarcaAtual()) + "</div>" +
@@ -966,14 +1069,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     return '<span class="pill pill-amarelo">Desativada</span>';
   }
   function viewUsuarios() {
-    var custoCad = L.custoOperacao("cadastro", config, ehAdmin);
     var stats = '<div class="stats">' +
       '<div class="stat"><div class="valor">' + clientes.length + '</div><div class="rotulo">Usuários</div></div>' +
       '<div class="stat"><div class="valor">' +
         clientes.filter(function (c) { return L.licencaEstado(c) === "ativa"; }).length +
         '</div><div class="rotulo">Licenças ativas</div></div>' +
       (ehAdmin ? "" :
-        '<div class="stat"><div class="valor">' + num(eu && eu.creditos) +
+        '<div class="stat"><div class="valor">' + creditosLabel(eu) +
         '</div><div class="rotulo">Créditos</div></div>' +
         '<div class="stat"><div class="valor">' + (eu ? vencimentoLabel(eu) : "—") +
         '</div><div class="rotulo">Painel</div></div>') +
@@ -983,7 +1085,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista ou MAC…" value="' +
           esc(buscaClientes) + '"></div>' +
         '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
-          ">+ Adicionar usuário" + (ehAdmin ? "" : " (" + custoCad + " crédito" + (custoCad === 1 ? "" : "s") + ")") + "</button>" +
+          ">+ Adicionar usuário" + custoBotao("cadastro") + "</button>" +
         '<button class="btn btn-perigo" id="btn-excluir-sel">Excluir selecionados</button>' +
         htmlAlternador() +
       "</div>" +
@@ -1001,7 +1103,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   }
   function renderListaClientes() {
     var lista = clientesFiltrados();
-    var custoRen = L.custoOperacao("renovacao", config, ehAdmin);
+    
     $("lista-clientes").className = exibicao === "lista" ? "lista-compacta" : "";
     $("lista-clientes").innerHTML = lista.length ? lista.map(function (c) {
       return '<div class="item-lista"><div class="row">' +
@@ -1016,9 +1118,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<div class="row" style="margin-top:.5rem">' +
           '<button class="btn" data-editar="' + c.id + '">Editar</button>' +
           '<button class="btn btn-verde" data-renovar30="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
-            ">Renovar +30 dias" + (ehAdmin ? "" : " (" + custoRen + " cr.)") + "</button>" +
+            ">Renovar +30 dias" + custoBotao("renovacao") + "</button>" +
           '<button class="btn btn-verde" data-renovar365="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
-            ">Renovar +365 dias" + (ehAdmin ? "" : " (" + custoRen + " cr.)") + "</button>" +
+            ">Renovar +365 dias" + custoBotao("renovacao") + "</button>" +
           '<button class="btn btn-perigo" data-excluir="' + c.id + '">Excluir</button>' +
         "</div></div>";
     }).join("") : '<p class="muted">Nenhum usuário encontrado.</p>';
@@ -1049,7 +1151,6 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
                      licencaVencimentoMillis: Date.now() + (ehAdmin ? 365 : 30) * L.DIA }
                  : clientePorId(editandoId);
     if (!c) { editandoId = null; box.innerHTML = ""; return; }
-    var custoCad = L.custoOperacao("cadastro", config, ehAdmin);
     box.innerHTML =
       '<div class="item-lista" style="margin-top:1rem"><h2>' +
         (novo ? "Adicionar usuário" : "Editar usuário") + "</h2>" +
@@ -1083,11 +1184,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     function atualizarCusto() {
       var el = $("f-custo");
       if (ehAdmin) { el.textContent = "Administrador não consome créditos."; return; }
-      var custo = novo ? custoCad
+      var custo = novo ? custoAtual("cadastro")
         : (L.edicaoEhRenovacao(c.licencaVencimentoMillis, licencaEscolhida())
-            ? L.custoOperacao("renovacao", config, false) : 0);
+            ? custoAtual("renovacao") : 0);
       el.textContent = custo === 0
-        ? "Esta edição não consome créditos."
+        ? (eu && !L.semVencimento(eu)
+            ? "Plano mensalidade: créditos ∞, esta operação não consome créditos."
+            : "Esta edição não consome créditos.")
         : "Custo: " + custo + " crédito(s). Seu saldo: " + num(eu && eu.creditos) +
           (L.podePagar(num(eu && eu.creditos), custo) ? "." : " — SALDO INSUFICIENTE.");
     }
@@ -1128,9 +1231,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 
   /* -------- operações de cliente (demo local ou Firestore) -------- */
   function confirmarCusto(tipo) {
-    var custo = L.custoOperacao(tipo, config, ehAdmin);
-    if (ehAdmin) return custo;
-    if (!podeOperar()) { alert("Seu painel está " + meuEstado() + ": cadastro/renovação pausados."); return -1; }
+    var custo = custoAtual(tipo);
+    if (!podeOperar()) { alert("Painel vencido: cadastro/renovação pausados e clientes cortados até renovar."); return -1; }
+    if (custo === 0) return 0; /* ADM ou mensalidade (∞): sem débito */
     if (!L.podePagar(num(eu && eu.creditos), custo)) {
       alert("Saldo insuficiente: esta operação custa " + custo +
         " crédito(s) e seu saldo é " + num(eu && eu.creditos) + ". Peça créditos ao administrador.");
@@ -1152,13 +1255,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     return commitWrites(writes);
   }
   function camposCliente(c) {
-    return { mac: c.mac, revendedorId: c.revendedorId, nomeCliente: c.nomeCliente,
+    var status = (eu && c.revendedorId === session.uid)
+      ? L.statusPainelCliente(eu)
+      : { painelPlanoTipo: c.painelPlanoTipo || "adm",
+          painelVencimentoMillis: num(c.painelVencimentoMillis),
+          painelAtivo: c.painelAtivo !== false };
+    return Object.assign({}, status, { mac: c.mac, revendedorId: c.revendedorId, nomeCliente: c.nomeCliente,
       nomePlaylist: c.nomePlaylist, urlM3u: c.urlM3u,
       // Cópia das DNS do dono: é daqui que o app lê as DNS do
       // revendedor daquele MAC (streaming_dns é privado dono/ADM).
       dnsItens: L.normalizarListaDns(dnsPorDono[c.revendedorId] || c.dnsItens || []),
       licencaVencimentoMillis: c.licencaVencimentoMillis, ativo: c.ativo,
-      createdAtMillis: c.createdAtMillis, updatedAtMillis: c.updatedAtMillis };
+      createdAtMillis: c.createdAtMillis, updatedAtMillis: c.updatedAtMillis });
   }
   function salvarCliente(existente, dados) {
     var agora = Date.now();
@@ -1176,7 +1284,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         editandoId = null; aplicarDemo(); view = "usuarios"; render();
         return toast("Usuário cadastrado (demonstração).");
       }
-      var promessa = ehAdmin
+      var promessa = (ehAdmin || custo === 0)
         ? createDoc("streaming_clientes", novo.id, camposCliente(novo))
         : batchComDebito(writeUpdate("streaming_clientes", novo.id, camposCliente(novo),
             { precondition: { exists: false } }), "cadastro", custo);
@@ -1197,14 +1305,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       editandoId = null; aplicarDemo(); view = "usuarios"; render();
       return toast("Usuário salvo (demonstração).");
     }
-    var promessaEd = ehRenovacao
+    var promessaEd = (ehRenovacao && custoEd > 0)
       ? batchComDebito(writeUpdate("streaming_clientes", existente.id, camposCliente(atualizado),
           { precondition: existente._updateTime ? { updateTime: existente._updateTime } : { exists: true } }),
           "renovacao", custoEd)
-      : updateDoc("streaming_clientes", existente.id, {
-          nomeCliente: dados.nomeCliente, nomePlaylist: dados.nomePlaylist, urlM3u: dados.urlM3u,
-          licencaVencimentoMillis: dados.licencaVencimentoMillis, ativo: dados.ativo,
-          updatedAtMillis: agora });
+      : updateDoc("streaming_clientes", existente.id, Object.assign({},
+          (eu && existente.revendedorId === session.uid) ? L.statusPainelCliente(eu) : {},
+          { nomeCliente: dados.nomeCliente, nomePlaylist: dados.nomePlaylist, urlM3u: dados.urlM3u,
+            licencaVencimentoMillis: dados.licencaVencimentoMillis, ativo: dados.ativo,
+            updatedAtMillis: agora }));
     promessaEd.then(function () {
       editandoId = null; toast("Usuário salvo."); return carregarTudo();
     }).catch(function (e) { alert(erroAmigavel(e)); });
@@ -1223,9 +1332,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     }
     var atualizado = Object.assign({}, c, { licencaVencimentoMillis: novaLicenca,
       ativo: true, updatedAtMillis: Date.now() });
-    var promessa = ehAdmin
-      ? updateDoc("streaming_clientes", id, { licencaVencimentoMillis: novaLicenca,
-          ativo: true, updatedAtMillis: atualizado.updatedAtMillis })
+    var promessa = (ehAdmin || custo === 0)
+      ? updateDoc("streaming_clientes", id, Object.assign({},
+          (eu && c.revendedorId === session.uid) ? L.statusPainelCliente(eu) : {},
+          { licencaVencimentoMillis: novaLicenca,
+            ativo: true, updatedAtMillis: atualizado.updatedAtMillis }))
       : batchComDebito(writeUpdate("streaming_clientes", id, camposCliente(atualizado),
           { precondition: c._updateTime ? { updateTime: c._updateTime } : { exists: true } }),
           "renovacao", custo);
@@ -1272,7 +1383,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<div class="stat"><div class="valor">' + revendedores.length + '</div><div class="rotulo">Revendedores</div></div>' +
       '<div class="stat"><div class="valor">' + pendentes + '</div><div class="rotulo">Pendentes de aprovação</div></div>' +
       '<div class="stat"><div class="valor">' +
-        revendedores.reduce(function (s, r) { return s + num(r.creditos); }, 0) +
+        revendedores.reduce(function (s, r) { return s + (L.semVencimento(r) ? num(r.creditos) : 0); }, 0) +
         '</div><div class="rotulo">Créditos em circulação</div></div></div>' +
       '<div class="row" style="margin-bottom:1rem">' +
         '<button class="btn btn-primario" id="btn-novo-revendedor">Adicionar revendedor</button>' +
@@ -1292,12 +1403,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     $("lista-rev").className = exibicao === "lista" ? "lista-compacta" : "";
     $("lista-rev").innerHTML = lista.length ? lista.map(function (r) {
       return '<div class="item-lista"><div class="row"><span class="titulo">' + esc(r.nome) + "</span>" +
-        pillRevendedor(r) + '<span class="pill pill-azul">' + num(r.creditos) + " créditos</span>" +
+        pillRevendedor(r) + '<span class="pill pill-azul">' + creditosLabel(r) + " créditos</span>" +
         '<span class="small muted so-lista">' + (L.semVencimento(r) ? "Sem vencimento" :
           "Vence " + dataLabel(r.vencimentoMillis)) + "</span></div>" +
         '<div class="small muted detalhe">Marca: ' + esc(r.nomeMarca || "—") + " · " + esc(r.email) +
-        " · Plano: " + (L.semVencimento(r) ? "Sem vencimento" :
-          "Mensalidade, vence " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) +
+        " · Plano: " + (L.semVencimento(r) ? "Sem vencimento (debitando do saldo)" :
+          "Mensalidade (créditos ∞), vence " + (r.vencimentoMillis ? dataLabel(r.vencimentoMillis) +
             " (" + L.diasRestantes(r.vencimentoMillis) + " dias)" : "—")) +
         " · Cadastro: " + dataLabel(r.createdAtMillis) + "</div>" +
         '<div class="row" style="margin-top:.6rem">' +
@@ -1333,7 +1444,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     });
     ligar("data-semvenc", function (id) {
       var r = rev(id);
-      if (!confirm("Deixar " + r.nome + " SEM VENCIMENTO? O painel dele não expira mais, até você voltar pra mensalidade."))
+      if (!confirm("Deixar " + r.nome + " SEM VENCIMENTO? O painel dele não expira mais e os créditos atuais dele (" +
+          num(r.creditos) + ") voltam a aparecer e a debitar, até você voltar pra mensalidade."))
         return;
       atualizarRevendedor(r, { planoTipo: "sem_vencimento", vencimentoMillis: 0, ativo: true },
         "Revendedor sem vencimento.");
@@ -1343,7 +1455,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       var v = $("venc-data-" + id).value;
       var venc = v ? new Date(v + "T23:59:59").getTime() : L.renovacaoMillis(0, 30);
       if (!confirm("Voltar " + r.nome + " pra MENSALIDADE vencendo em " + dataLabel(venc) +
-          "? Depois dessa data o painel dele pausa até renovar.")) return;
+          "? Os créditos dele viram ∞ (o saldo atual fica guardado) e, depois dessa data, " +
+          "o painel vence e corta todos os clientes dele até renovar.")) return;
       atualizarRevendedor(r, { planoTipo: "mensalidade", vencimentoMillis: venc },
         "Revendedor na mensalidade.");
     });
@@ -1386,10 +1499,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function atualizarRevendedor(r, campos, msg) {
     if (demo) {
       Object.assign(r, campos);
-      aplicarDemo(); view = "revendedores"; render();
-      return toast(msg + " (demonstração)");
+      return sincronizarStatusPainel(r.id, r).then(function () {
+        aplicarDemo(); view = "revendedores"; render();
+        toast(msg + " (demonstração)");
+      });
     }
     updateDoc("streaming_revendedores", r.id, campos)
+      .then(function () {
+        /* Aplica plano/vencimento/ativo em todos os clientes dele:
+           painel vencido corta todos no app, renovado reativa. */
+        return sincronizarStatusPainel(r.id, Object.assign({}, r, campos));
+      })
       .then(function () { toast(msg); return carregarTudo(); })
       .catch(function (e) { alert(erroAmigavel(e)); });
   }
@@ -1803,9 +1923,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   /* ---------------- ADM: custos ---------------- */
   function viewConfig() {
     return "<h1>Custos em créditos</h1>" +
-      '<div class="card"><p class="muted small">Quantos créditos cada operação debita do revendedor. ' +
-      "Vale para todos os revendedores, na hora. Editar usuário sem estender a licença é grátis; " +
-      "excluir não devolve crédito.</p>" +
+      '<div class="card"><p class="muted small">Quantos créditos cada operação debita do revendedor ' +
+      "<b>sem vencimento</b>. Revendedor na <b>mensalidade</b> tem créditos ∞ e não debita. " +
+      "Editar usuário sem estender a licença é grátis; excluir não devolve crédito.</p>" +
       '<div class="grid2">' +
       '<div><label>Custo de cadastro de usuário</label>' +
       '<input id="cfg-cadastro" type="number" min="0" max="1000" value="' + config.custoCadastro + '"></div>' +
@@ -1929,13 +2049,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '">' + (estado === "ativo" ? "Painel ativo" : estado === "vencido" ? "Painel vencido" : "Pendente de aprovação") +
         "</span></div>" +
       '<div class="stats" style="margin-top:1rem">' +
-      '<div class="stat"><div class="valor">' + num(eu.creditos) + '</div><div class="rotulo">Créditos</div></div>' +
+      '<div class="stat"><div class="valor">' + creditosLabel(eu) + '</div><div class="rotulo">Créditos</div></div>' +
       '<div class="stat"><div class="valor">' + vencimentoLabel(eu) +
       '</div><div class="rotulo">' + (L.semVencimento(eu) ? "Painel liberado" : "Mensalidade vence") + '</div></div>' +
       '<div class="stat"><div class="valor">' + (L.semVencimento(eu) ? "∞" : L.diasRestantes(eu.vencimentoMillis)) +
       '</div><div class="rotulo">Dias restantes</div></div></div>' +
-      '<p class="muted small">Cadastro de usuário: ' + L.custoOperacao("cadastro", config, false) +
-      " crédito(s) · Renovação: " + L.custoOperacao("renovacao", config, false) + " crédito(s).</p>" +
+      '<p class="muted small">' + (L.semVencimento(eu)
+        ? "Plano sem vencimento — Cadastro de usuário: " + custoAtual("cadastro") +
+          " crédito(s) · Renovação: " + custoAtual("renovacao") + " crédito(s), debitados do seu saldo."
+        : "Plano mensalidade — créditos ∞: cadastro e renovação não consomem créditos. " +
+          "Seu saldo guardado (" + num(eu.creditos) + ") volta a valer se o administrador " +
+          "mudar seu painel para sem vencimento.") + "</p>" +
       '<label>Seu nome</label><input id="conta-nome" maxlength="80" value="' + esc(eu.nome) + '">' +
       '<label>Nome da marca</label><input id="conta-marca" maxlength="80" value="' + esc(eu.nomeMarca) + '">' +
       '<label>E-mail</label><input value="' + esc(session.email) + '" disabled>' +
