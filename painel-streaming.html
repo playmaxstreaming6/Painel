@@ -547,7 +547,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       });
       return Promise.resolve();
     }
-    return queryEquals("streaming_clientes", "revendedorId", donoId, 500)
+    return queryEqualsTodos("streaming_clientes", "revendedorId", donoId)
       .then(function (lista) {
         var agora = Date.now();
         var alvo = lista.filter(desatualizado);
@@ -673,10 +673,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     return fs("DELETE", "/" + colecao + "/" + encodeURIComponent(id))
       .catch(function (e) { if (e.status !== 404) throw e; });
   }
-  function queryEquals(colecao, campo, valor, limite) {
+  function queryEquals(colecao, campo, valor, limite, deslocamento) {
     var corpo = { structuredQuery: {
       from: [{ collectionId: colecao }],
       where: { fieldFilter: { field: { fieldPath: campo }, op: "EQUAL", value: { stringValue: valor } } },
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
+      offset: deslocamento || 0,
       limit: limite || 500
     } };
     return fs("POST", ":runQuery", corpo).then(function (linhas) {
@@ -684,6 +686,20 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         .filter(function (l) { return l && l.document; })
         .map(function (l) { return parseDoc(l.document); });
     });
+  }
+  /* Todos os documentos que casam, paginando de 500 em 500 — usado
+     nas sincronizações (DNS/status) para não parar nos primeiros 500
+     clientes de um revendedor grande. */
+  function queryEqualsTodos(colecao, campo, valor) {
+    var todos = [];
+    function pagina() {
+      return queryEquals(colecao, campo, valor, 500, todos.length)
+        .then(function (lista) {
+          todos = todos.concat(lista);
+          return lista.length === 500 ? pagina() : todos;
+        });
+    }
+    return pagina();
   }
   function listCollection(colecao, limite) {
     var out = [];
@@ -1428,7 +1444,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
           '<button class="btn btn-verde" data-cred-add="' + r.id + '">Adicionar crédito</button>' +
           '<button class="btn" data-cred-rem="' + r.id + '">Remover</button>' +
           '<button class="btn" data-cred-def="' + r.id + '">Definir saldo</button>' +
-          '<button class="btn" data-dns-rev="' + r.id + '">DNS do revendedor</button>' +
+          '<button class="btn" data-dns-rev="' + r.id + '">✏️ Editar DNS da revenda</button>' +
         "</div></div>";
     }).join("") : '<p class="muted">Nenhum revendedor encontrado. Quem se cadastrar no painel aparece aqui como pendente.</p>';
     function ligar(attr, fn) {
@@ -1707,7 +1723,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<button class="btn btn-perigo" data-dns-remover="' + i + '">Remover</button>' +
         "</div></div>";
     }).join("");
+    var editandoPorEle = ehAdmin && dnsEditDono && dnsEditDono !== session.uid;
     return "<h1>" + esc(nomeDonoDns(dnsEditDono)) + "</h1>" +
+      (editandoPorEle
+        ? '<div class="card"><p style="margin:0">✏️ Você está editando as DNS <b>desta revenda</b> ' +
+          "por ele. Ao salvar, vale para todos os clientes dele — ele vê a lista já atualizada " +
+          'no painel dele.</p><div class="row" style="margin-top:.6rem">' +
+          '<button class="btn" id="dns-voltar-revendedores">← Voltar para Revendedores</button></div></div>'
+        : "") +
       '<div class="card">' + seletor +
       '<p class="muted small">Adicione <b>quantas DNS quiser</b>. Quando o cliente abre o ' +
       "aplicativo, ele procura as DNS <b>deste revendedor</b> e tenta <b>nesta ordem</b> " +
@@ -1739,6 +1762,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function ligarDns() {
     var seletor = $("dns-dono");
     if (seletor) seletor.onchange = function () { abrirDns(this.value); };
+    var voltar = $("dns-voltar-revendedores");
+    if (voltar) voltar.onclick = function () {
+      view = "revendedores"; dnsEditDono = null; dnsEditItens = null; render();
+    };
     function ligar(attr, fn) {
       Array.prototype.forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
         b.onclick = function () { fn(parseInt(b.getAttribute(attr), 10)); };
@@ -1801,7 +1828,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         return c.revendedorId === donoId;
       }).length);
     }
-    return queryEquals("streaming_clientes", "revendedorId", donoId, 500)
+    return queryEqualsTodos("streaming_clientes", "revendedorId", donoId)
       .then(function (lista) {
         var agora = Date.now();
         var lotes = [];
