@@ -1,6 +1,1 @@
-{
-  "versionCode": 16,
-  "versionName": "2.7",
-  "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk",
-  "notas": "Jogos do dia com detecção ampliada (grupos, datas, horários, confrontos e EPG) e vencimento da lista buscado em todas as DNS do revendedor e no host original."
-}
+{"versionCode": 28, "versionName": "3.9", "url": "https://playmaxstreaming6.github.io/Painel/max-streaming.apk", "notas": "Jogos do dia abrindo mais rápido, com guia e brasões em segundo plano. Botão Atualizar o aplicativo nas Configurações e aviso de nova versão ao abrir."}
