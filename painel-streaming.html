@@ -484,7 +484,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     mensalidadeDias: 30, creditoValor: 0, servidorUrl: "" };
   /* Endereço certo do Worker de pagamentos (para conferir na tela do ADM
      e na mensagem de erro quando a conexão com ele falha). */
-  var SERVIDOR_URL_ESPERADA = "https://maxstreaming-servidor.maxxnummer6.workers.dev";
+  var SERVIDOR_URL_ESPERADA = "https://maxstreaming-servidor.maxxhummer6.workers.dev";
   var pixAberto = null;    // {tipo:"mensalidade"|"creditos"} tela Pix aberta
   var pixTimer = null;     // conferência automática do pagamento
   var clientes = [];       // meus clientes (revendedor ou avulsos do ADM)
@@ -863,6 +863,24 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     editandoId = null; selecionados = {};
   }
 
+  function aplicarConfig(doc) {
+    config = { custoCadastro: num(doc.custoCadastro, 1),
+               custoRenovacao: num(doc.custoRenovacao, 1),
+               mensalidadeValor: num(doc.mensalidadeValor, 0),
+               mensalidadeDias: L.diasMensalidade(doc),
+               creditoValor: num(doc.creditoValor, 0),
+               servidorUrl: texto(doc.servidorUrl) };
+  }
+  /* Relê os preços/endereço do servidor direto do banco (o ADM pode
+     ter acabado de salvar; a cópia carregada ao abrir o painel pode
+     estar velha). Falha de rede mantém a cópia atual. */
+  function relerConfig() {
+    if (demo) return Promise.resolve();
+    return getDoc("streaming_config", "sistema").then(function (doc) {
+      if (doc) aplicarConfig(doc);
+    }).catch(function () {});
+  }
+
   /* ---------------- carga de dados ---------------- */
   function carregarTudo() {
     if (demo) { aplicarDemo(); render(); return Promise.resolve(); }
@@ -885,12 +903,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       eu = r[0]; marca = r[1] || {};
       dnsPorDono = {};
       dnsPorDono[session.uid] = L.normalizarListaDns(r[2] && r[2].itens);
-      if (r[3]) config = { custoCadastro: num(r[3].custoCadastro, 1),
-                           custoRenovacao: num(r[3].custoRenovacao, 1),
-                           mensalidadeValor: num(r[3].mensalidadeValor, 0),
-                           mensalidadeDias: L.diasMensalidade(r[3]),
-                           creditoValor: num(r[3].creditoValor, 0),
-                           servidorUrl: texto(r[3].servidorUrl) };
+      if (r[3]) aplicarConfig(r[3]);
       clientes = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       revendedores = r[5].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       if (ehAdmin && view === "usuarios") view = "revendedores";
@@ -1153,14 +1166,16 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (eu.ativo !== true)
       return alert("Seu painel ainda não foi ativado pelo administrador. " +
         "Assim que ele ativar, a renovação/compra pelo Pix libera aqui.");
-    var preco = tipo === "mensalidade" ? L.precoMensalidade(config) : L.precoCredito(config);
-    if (!demo && (!L.servidorUrlOk(config.servidorUrl) || !preco))
-      return alert("O pagamento pelo Pix ainda não foi configurado pelo administrador. " +
-        "Fale com ele para renovar/comprar por enquanto.");
-    pixAberto = { tipo: tipo, pagamento: null, gerando: false };
-    view = "usuarios"; render();
-    var card = $("pix-card");
-    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth" });
+    relerConfig().then(function () {
+      var preco = tipo === "mensalidade" ? L.precoMensalidade(config) : L.precoCredito(config);
+      if (!demo && (!L.servidorUrlOk(config.servidorUrl) || !preco))
+        return alert("O pagamento pelo Pix ainda não foi configurado pelo administrador. " +
+          "Fale com ele para renovar/comprar por enquanto.");
+      pixAberto = { tipo: tipo, pagamento: null, gerando: false };
+      view = "usuarios"; render();
+      var card = $("pix-card");
+      if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth" });
+    });
   }
   function fecharPix() {
     pixAberto = null;
@@ -2281,8 +2296,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       fetch(base + "/health", controle ? { signal: controle.signal } : undefined)
         .then(function (resp) {
           return resp.json().catch(function () { return {}; }).then(function (json) {
-            if (resp.ok && json.ok === true)
-              mostrar("✅ Servidor respondeu OK em " + base + "." +
+            if (resp.ok && json.ok === true && json.configurado === false)
+              mostrar("⚠️ O servidor respondeu em " + base + ", mas falta configurar nele: " +
+                (json.faltando || []).join(", ") + ". No Cloudflare, abra o Worker " +
+                "maxstreaming-servidor → Configurações → Variáveis e segredos e adicione " +
+                "cada um como SEGREDO (tipo Secret). Depois teste de novo.");
+            else if (resp.ok && json.ok === true)
+              mostrar("✅ Servidor respondeu OK e completo em " + base + "." +
                 (base !== texto(config.servidorUrl).replace(/\/+$/, "")
                   ? " Atenção: esse endereço ainda não está salvo — clique em " +
                     "“Salvar custos e preços” para valer na compra."
