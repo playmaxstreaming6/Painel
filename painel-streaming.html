@@ -219,6 +219,34 @@ var StreamingLogic = (function () {
     return cliente.painelPlanoTipo === "mensalidade" &&
       (!cliente.painelVencimentoMillis || cliente.painelVencimentoMillis <= agora);
   }
+  /* Preços do Pix definidos pelo ADM (streaming_config/sistema).
+     0/ausente = ainda não definido (botão avisa para falar com o ADM).
+     O valor cobrado de verdade é sempre recalculado no servidor. */
+  function arredondarDinheiro(v) { return Math.round(Number(v) * 100) / 100; }
+  function precoMensalidade(config) {
+    var v = arredondarDinheiro(config && config.mensalidadeValor);
+    return isFinite(v) && v > 0 ? v : 0;
+  }
+  function diasMensalidade(config) {
+    var d = Math.floor(Number(config && config.mensalidadeDias));
+    return isFinite(d) && d >= 1 && d <= 366 ? d : 30;
+  }
+  function precoCredito(config) {
+    var v = arredondarDinheiro(config && config.creditoValor);
+    return isFinite(v) && v > 0 ? v : 0;
+  }
+  /* Total da compra de créditos, ou 0 se quantidade/preço inválidos. */
+  function totalCreditos(config, quantidade) {
+    var q = Math.floor(Number(quantidade));
+    var unit = precoCredito(config);
+    if (!unit || !isFinite(q) || q < 1 || q > 1000) return 0;
+    return arredondarDinheiro(unit * q);
+  }
+  /* URL do servidor de pagamentos: só https, sem espaços. Um token
+     colado aqui por engano não passa (não é URL). */
+  function servidorUrlOk(url) {
+    return typeof url === "string" && /^https:\/\/[^\s/]+(\/[^\s]*)?$/.test(url.trim());
+  }
   function podePagar(saldo, custo) {
     return typeof saldo === "number" && saldo >= custo;
   }
@@ -411,6 +439,9 @@ var StreamingLogic = (function () {
     custoOperacao: custoOperacao, creditosLabel: creditosLabel,
     avisoPainel: avisoPainel, statusPainelCliente: statusPainelCliente,
     painelCortaCliente: painelCortaCliente, podePagar: podePagar,
+    arredondarDinheiro: arredondarDinheiro, precoMensalidade: precoMensalidade,
+    diasMensalidade: diasMensalidade, precoCredito: precoCredito,
+    totalCreditos: totalCreditos, servidorUrlOk: servidorUrlOk,
     aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
     validarNovoRevendedor: validarNovoRevendedor,
     perfilRevendedorManual: perfilRevendedorManual,
@@ -445,7 +476,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var ehAdmin = false;
   var eu = null;           // streaming_revendedores/{uid} (null p/ ADM sem cadastro)
   var marca = {};          // streaming_marcas/{uid}
-  var config = { custoCadastro: 1, custoRenovacao: 1 };
+  var config = { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 0,
+    mensalidadeDias: 30, creditoValor: 0, servidorUrl: "" };
+  var pixAberto = null;    // {tipo:"mensalidade"|"creditos"} tela Pix aberta
+  var pixTimer = null;     // conferência automática do pagamento
   var clientes = [];       // meus clientes (revendedor ou avulsos do ADM)
   var revendedores = [];   // só ADM
   var view = "usuarios";   // usuarios|revendedores|dns|personalizacao|conta|config
@@ -802,7 +836,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         backgroundDataUrl: svgDemo("", "#0d0d24", "#8b5cff"), qrDataUrl: "", updatedAtMillis: agora },
       marcaAdm: { nomeMarca: "Max Streaming", logoDataUrl: svgDemo("Max Streaming", "#8b5cff", "#ff4fd8"),
         backgroundDataUrl: "", qrDataUrl: "", updatedAtMillis: agora },
-      config: { custoCadastro: 1, custoRenovacao: 1 }
+      config: { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 50,
+        mensalidadeDias: 30, creditoValor: 5, servidorUrl: "https://demo.exemplo.com" }
     };
   }
   function aplicarDemo() {
@@ -842,7 +877,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       dnsPorDono = {};
       dnsPorDono[session.uid] = L.normalizarListaDns(r[2] && r[2].itens);
       if (r[3]) config = { custoCadastro: num(r[3].custoCadastro, 1),
-                           custoRenovacao: num(r[3].custoRenovacao, 1) };
+                           custoRenovacao: num(r[3].custoRenovacao, 1),
+                           mensalidadeValor: num(r[3].mensalidadeValor, 0),
+                           mensalidadeDias: L.diasMensalidade(r[3]),
+                           creditoValor: num(r[3].creditoValor, 0),
+                           servidorUrl: texto(r[3].servidorUrl) };
       clientes = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       revendedores = r[5].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       if (ehAdmin && view === "usuarios") view = "revendedores";
@@ -908,7 +947,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (!demo && !ehAdmin && !eu && !carregando) return renderCompletarCadastro();
     var itens = ehAdmin
       ? [["revendedores", "Revendedores"], ["usuarios", "Meus clientes"], ["dns", "DNS"],
-         ["personalizacao", "Minha marca"], ["config", "Custos em créditos"],
+         ["personalizacao", "Minha marca"], ["config", "Custos e preços"],
          ["reset-senha", "Redefinir senha"], ["conta", "Conta"]]
       : [["usuarios", "Meus usuários"], ["dns", "Minhas DNS"],
          ["personalizacao", "Personalização"], ["conta", "Conta"]];
@@ -933,15 +972,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (avisoP && avisoP.tipo === "vencido")
       aviso += '<div class="aviso aviso-erro"><b>Painel vencido</b> em ' + dataLabel(eu.vencimentoMillis) +
         ". A ativação de todos os seus clientes foi cortada e cadastros/renovações estão pausados " +
-        "até o administrador renovar seu painel — renovando, todos voltam. " +
+        "até renovar — renovando, todos voltam. " +
+        '<button class="btn btn-verde" data-pix="mensalidade">Renovar no Pix</button> ' +
         "Seus usuários e dados continuam aqui.</div>";
     else if (avisoP && avisoP.tipo === "vence-em-5")
       aviso += '<div class="aviso"><b>Seu painel vence em ' + avisoP.dias +
         (avisoP.dias === 1 ? " dia" : " dias") + "</b> (" + dataLabel(eu.vencimentoMillis) +
-        "). Renove com o administrador para não cortar a ativação dos seus clientes.</div>";
+        "). Renove para não cortar a ativação dos seus clientes. " +
+        '<button class="btn btn-verde" data-pix="mensalidade">Renovar no Pix</button></div>';
     else if (avisoP && avisoP.tipo === "credito-baixo")
       aviso += '<div class="aviso"><b>Crédito baixo, faça a sua recarga.</b> ' +
-        "Seu saldo é de " + avisoP.creditos + " crédito(s).</div>";
+        "Seu saldo é de " + avisoP.creditos + " crédito(s). " +
+        '<button class="btn btn-verde" data-pix="creditos">Comprar crédito</button></div>';
     $("app").innerHTML =
       '<div class="layout"><aside class="menu">' +
         '<div class="marca-nome">' + esc(nomeMarcaAtual()) + "</div>" +
@@ -962,6 +1004,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     $("btn-sair").onclick = sair;
     var rec = $("btn-recarregar") || $("btn-verificar");
     if (rec) rec.onclick = function () { carregarTudo(); };
+    Array.prototype.forEach.call(document.querySelectorAll("[data-pix]"), function (b) {
+      b.onclick = function () { abrirPix(b.getAttribute("data-pix")); };
+    });
     var trocar = $("demo-trocar");
     if (trocar) trocar.onclick = function () {
       demoPapel = ehAdmin ? "revendedor" : "adm"; aplicarDemo(); render();
@@ -1085,6 +1130,167 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (e === "vencida") return '<span class="pill pill-vermelho">Vencida</span>';
     return '<span class="pill pill-amarelo">Desativada</span>';
   }
+
+  /* ---------------- Pix: renovar painel / comprar créditos ----------------
+     O QR é gerado pelo servidor de pagamentos do streaming (Worker
+     próprio, separado das entregas); o valor vem dos preços que o ADM
+     definiu e é recalculado lá — aqui é só exibição. Pagou, o servidor
+     renova/credita sozinho; esta tela confere a cada 5 segundos. */
+  function dinheiro(v) {
+    return "R$ " + Number(v || 0).toFixed(2).replace(".", ",");
+  }
+  function abrirPix(tipo) {
+    if (ehAdmin || !eu) return;
+    if (eu.ativo !== true)
+      return alert("Seu painel ainda não foi ativado pelo administrador. " +
+        "Assim que ele ativar, a renovação/compra pelo Pix libera aqui.");
+    var preco = tipo === "mensalidade" ? L.precoMensalidade(config) : L.precoCredito(config);
+    if (!demo && (!L.servidorUrlOk(config.servidorUrl) || !preco))
+      return alert("O pagamento pelo Pix ainda não foi configurado pelo administrador. " +
+        "Fale com ele para renovar/comprar por enquanto.");
+    pixAberto = { tipo: tipo, pagamento: null, gerando: false };
+    view = "usuarios"; render();
+    var card = $("pix-card");
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth" });
+  }
+  function fecharPix() {
+    pixAberto = null;
+    if (pixTimer) { clearInterval(pixTimer); pixTimer = null; }
+    render();
+  }
+  function renderPix() {
+    var card = $("pix-card");
+    if (!card || !pixAberto) return;
+    var tipo = pixAberto.tipo, pag = pixAberto.pagamento;
+    var titulo = tipo === "mensalidade" ? "Renovar painel no Pix" : "Comprar créditos no Pix";
+    var corpo;
+    if (pag) {
+      corpo = '<p>Valor: <b>' + dinheiro(pag.valor) + "</b>" +
+        (tipo === "mensalidade" ? " · renova por " + pag.dias + " dias"
+                                : " · " + pag.quantidade + " crédito(s)") +
+        (demo ? " (demonstração — aprova sozinho em alguns segundos)" : "") + "</p>" +
+        (pag.qrCodeBase64
+          ? '<p style="text-align:center"><img alt="QR code Pix" style="max-width:260px;width:80%;background:#fff;padding:8px;border-radius:12px" src="data:image/png;base64,' +
+            esc(pag.qrCodeBase64) + '"></p>' : "") +
+        '<label>Pix copia e cola</label>' +
+        '<textarea id="pix-copia" rows="3" readonly>' + esc(pag.qrCode) + "</textarea>" +
+        '<div class="row" style="margin-top:.6rem">' +
+        '<button class="btn btn-primario" id="pix-copiar">Copiar código Pix</button>' +
+        '<span class="muted small" id="pix-status">Aguardando pagamento… assim que pagar, ' +
+        (tipo === "mensalidade" ? "seu painel renova sozinho." : "os créditos entram sozinhos.") +
+        "</span></div>";
+    } else if (tipo === "mensalidade") {
+      corpo = "<p>Mensalidade de <b>" + dinheiro(L.precoMensalidade(config)) + "</b> por <b>" +
+        L.diasMensalidade(config) + " dias</b>. O novo vencimento soma a partir do " +
+        "vencimento atual (se ainda não venceu) ou de hoje (se já venceu).</p>" +
+        '<button class="btn btn-verde" id="pix-gerar">Gerar QR code Pix</button>';
+    } else {
+      corpo = "<p>Cada crédito custa <b>" + dinheiro(L.precoCredito(config)) + "</b>. " +
+        "Escolha a quantidade:</p>" +
+        '<div class="row"><input id="pix-qtd" type="number" min="1" max="1000" value="10" ' +
+        'style="max-width:140px"><span id="pix-total" class="muted"></span></div>' +
+        '<button class="btn btn-verde" id="pix-gerar" style="margin-top:.6rem">Gerar QR code Pix</button>';
+    }
+    card.innerHTML = "<h2>" + titulo + "</h2>" + corpo +
+      '<div class="row" style="margin-top:.8rem"><button class="btn" id="pix-fechar">Fechar</button></div>';
+    $("pix-fechar").onclick = fecharPix;
+    var qtd = $("pix-qtd");
+    if (qtd) {
+      var atualizarTotal = function () {
+        var total = L.totalCreditos(config, qtd.value);
+        $("pix-total").textContent = total
+          ? "= " + dinheiro(total) : "Quantidade de 1 a 1000.";
+      };
+      qtd.oninput = atualizarTotal; atualizarTotal();
+    }
+    var gerar = $("pix-gerar");
+    if (gerar) gerar.onclick = function () {
+      var quantidade = tipo === "creditos" ? Math.floor(Number(qtd && qtd.value)) : 0;
+      if (tipo === "creditos" && !L.totalCreditos(config, quantidade))
+        return alert("Escolha uma quantidade de 1 a 1000 créditos.");
+      gerar.disabled = true; gerar.textContent = "Gerando Pix…";
+      criarPagamentoPix(tipo, quantidade).then(function (p) {
+        pixAberto.pagamento = p; renderPix(); acompanharPix();
+      }).catch(function (e) {
+        alert(erroAmigavel(e)); renderPix();
+      });
+    };
+    var copiar = $("pix-copiar");
+    if (copiar) copiar.onclick = function () {
+      var campo = $("pix-copia");
+      campo.select();
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(campo.value).then(function () { toast("Código Pix copiado."); });
+      else { document.execCommand("copy"); toast("Código Pix copiado."); }
+    };
+  }
+  function servidorFetch(caminho, opcoes) {
+    return tokenFresco().then(function (token) {
+      return fetch(config.servidorUrl.replace(/\/+$/, "") + caminho, {
+        method: (opcoes && opcoes.method) || "GET",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: opcoes && opcoes.body ? JSON.stringify(opcoes.body) : undefined
+      });
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (json) {
+        if (!resp.ok || json.ok === false)
+          throw new Error(json.erro || ("Servidor de pagamentos respondeu " + resp.status + "."));
+        return json;
+      });
+    });
+  }
+  function criarPagamentoPix(tipo, quantidade) {
+    if (demo) {
+      /* Demonstração: Pix fictício que aprova sozinho (sem rede). */
+      return Promise.resolve({
+        pagamentoId: "demo", qrCode: "PIX-DEMONSTRACAO-SEM-VALOR",
+        qrCodeBase64: "", dias: L.diasMensalidade(config), quantidade: quantidade,
+        valor: tipo === "mensalidade" ? L.precoMensalidade(config)
+                                      : L.totalCreditos(config, quantidade)
+      });
+    }
+    return servidorFetch("/criar-pagamento", {
+      method: "POST", body: { tipo: tipo, quantidade: quantidade }
+    });
+  }
+  function acompanharPix() {
+    if (pixTimer) clearInterval(pixTimer);
+    var tentativas = 0;
+    pixTimer = setInterval(function () {
+      if (!pixAberto || !pixAberto.pagamento) { clearInterval(pixTimer); pixTimer = null; return; }
+      tentativas++;
+      var conferir = demo
+        ? Promise.resolve({ status: tentativas >= 1 ? "aprovado" : "pendente" })
+        : servidorFetch("/status?pagamentoId=" +
+            encodeURIComponent(pixAberto.pagamento.pagamentoId));
+      conferir.then(function (r) {
+        if (!pixAberto) return;
+        if (r.status === "aprovado") {
+          var tipo = pixAberto.tipo, pag = pixAberto.pagamento;
+          fecharPix();
+          if (demo) {
+            if (tipo === "mensalidade")
+              eu.vencimentoMillis = L.renovacaoMillis(eu.vencimentoMillis, pag.dias);
+            else eu.creditos = num(eu.creditos) + pag.quantidade;
+            render();
+          } else carregarTudo();
+          toast(tipo === "mensalidade"
+            ? "Pagamento confirmado! Painel renovado."
+            : "Pagamento confirmado! Créditos adicionados.");
+        } else if (r.status === "recusado" || r.status === "cancelado") {
+          if (pixTimer) { clearInterval(pixTimer); pixTimer = null; }
+          pixAberto.pagamento = null; renderPix();
+          alert("Esse Pix foi " + r.status + ". Gere um novo para tentar de novo.");
+        } else if (tentativas > 120) { /* ~10 min conferindo */
+          clearInterval(pixTimer); pixTimer = null;
+          var st = $("pix-status");
+          if (st) st.textContent = "Ainda não confirmou. Se você já pagou, feche e abra " +
+            "o painel de novo em alguns minutos — a renovação/crédito entra sozinho.";
+        }
+      }).catch(function () { /* rede falhou: tenta no próximo ciclo */ });
+    }, demo ? 4000 : 5000);
+  }
+
   function viewUsuarios() {
     var stats = '<div class="stats">' +
       '<div class="stat"><div class="valor">' + clientes.length + '</div><div class="rotulo">Usuários</div></div>' +
@@ -1093,11 +1299,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '</div><div class="rotulo">Licenças ativas</div></div>' +
       (ehAdmin ? "" :
         '<div class="stat"><div class="valor">' + creditosLabel(eu) +
-        '</div><div class="rotulo">Créditos</div></div>' +
+        '</div><div class="rotulo">Créditos</div>' +
+        (eu && L.semVencimento(eu)
+          ? '<button class="btn btn-verde" data-pix="creditos" style="margin-top:.5rem">Comprar crédito</button>'
+          : "") + '</div>' +
         '<div class="stat"><div class="valor">' + (eu ? vencimentoLabel(eu) : "—") +
-        '</div><div class="rotulo">Painel</div></div>') +
+        '</div><div class="rotulo">Painel</div>' +
+        (eu && !L.semVencimento(eu)
+          ? '<button class="btn btn-verde" data-pix="mensalidade" style="margin-top:.5rem">Renovar</button>'
+          : "") + '</div>') +
       "</div>";
     return "<h1>" + (ehAdmin ? "Meus clientes avulsos" : "Meus usuários") + "</h1>" + stats +
+      (pixAberto ? '<div class="card" id="pix-card"></div>' : "") +
       '<div class="card"><div class="row">' +
         '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista ou MAC…" value="' +
           esc(buscaClientes) + '"></div>' +
@@ -1234,6 +1447,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     };
   }
   function ligarUsuarios() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-pix]"), function (b) {
+      b.onclick = function () { abrirPix(b.getAttribute("data-pix")); };
+    });
+    if (pixAberto) renderPix();
     ligarAlternador(renderListaClientes);
     renderListaClientes();
     renderFormCliente();
@@ -1989,8 +2206,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 
   /* ---------------- ADM: custos ---------------- */
   function viewConfig() {
-    return "<h1>Custos em créditos</h1>" +
-      '<div class="card"><p class="muted small">Quantos créditos cada operação debita do revendedor ' +
+    return "<h1>Custos e preços</h1>" +
+      '<div class="card"><h2>Custos em créditos</h2>' +
+      '<p class="muted small">Quantos créditos cada operação debita do revendedor ' +
       "<b>sem vencimento</b>. Revendedor na <b>mensalidade</b> tem créditos ∞ e não debita. " +
       "Editar usuário sem estender a licença é grátis; excluir não devolve crédito.</p>" +
       '<div class="grid2">' +
@@ -1998,22 +2216,59 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<input id="cfg-cadastro" type="number" min="0" max="1000" value="' + config.custoCadastro + '"></div>' +
       '<div><label>Custo de renovação de licença</label>' +
       '<input id="cfg-renovacao" type="number" min="0" max="1000" value="' + config.custoRenovacao + '"></div>' +
-      '</div><button class="btn btn-primario btn-bloco" id="cfg-salvar">Salvar custos</button></div>';
+      "</div></div>" +
+      '<div class="card"><h2>Preços do Pix (renovação e créditos)</h2>' +
+      '<p class="muted small">Valor que o revendedor <b>mensalidade</b> paga para renovar o painel ' +
+      "e valor de <b>cada crédito</b> para o revendedor sem vencimento. Deixe <b>0</b> para " +
+      "desligar a venda pelo Pix. O pagamento é confirmado pelo servidor de pagamentos " +
+      "(Worker próprio do streaming) e renova/credita sozinho.</p>" +
+      '<div class="grid3">' +
+      '<div><label>Valor da mensalidade (R$)</label>' +
+      '<input id="cfg-mensalidade-valor" type="number" min="0" step="0.01" value="' +
+        config.mensalidadeValor + '"></div>' +
+      '<div><label>Dias de cada renovação</label>' +
+      '<input id="cfg-mensalidade-dias" type="number" min="1" max="366" value="' +
+        config.mensalidadeDias + '"></div>' +
+      '<div><label>Valor de cada crédito (R$)</label>' +
+      '<input id="cfg-credito-valor" type="number" min="0" step="0.01" value="' +
+        config.creditoValor + '"></div>' +
+      "</div>" +
+      '<label>Endereço do servidor de pagamentos (URL do Worker)</label>' +
+      '<input id="cfg-servidor-url" placeholder="https://maxstreaming-pagamentos.SEU-USUARIO.workers.dev" value="' +
+        esc(config.servidorUrl) + '">' +
+      '<p class="muted small">Só o endereço (começando com https://). Nunca cole aqui o token ' +
+      "do Mercado Pago nem senha nenhuma — eles ficam só nos segredos do Worker.</p>" +
+      '<button class="btn btn-primario btn-bloco" id="cfg-salvar">Salvar custos e preços</button></div>';
   }
   function ligarConfig() {
     $("cfg-salvar").onclick = function () {
       var cad = parseInt($("cfg-cadastro").value, 10);
       var ren = parseInt($("cfg-renovacao").value, 10);
-      if (!isFinite(cad) || cad < 0 || !isFinite(ren) || ren < 0)
-        return alert("Custos devem ser números inteiros a partir de 0.");
+      var mensValor = L.arredondarDinheiro(parseFloat(String($("cfg-mensalidade-valor").value).replace(",", ".")));
+      var mensDias = parseInt($("cfg-mensalidade-dias").value, 10);
+      var credValor = L.arredondarDinheiro(parseFloat(String($("cfg-credito-valor").value).replace(",", ".")));
+      var servidorUrl = texto($("cfg-servidor-url").value).replace(/\/+$/, "");
+      if (!isFinite(cad) || cad < 0 || cad > 1000 || !isFinite(ren) || ren < 0 || ren > 1000)
+        return alert("Custos devem ser números inteiros de 0 a 1000.");
+      if (!isFinite(mensValor) || mensValor < 0 || mensValor > 100000 ||
+          !isFinite(credValor) || credValor < 0 || credValor > 100000)
+        return alert("Valores em R$ devem ser de 0 a 100000 (0 desliga a venda pelo Pix).");
+      if (!isFinite(mensDias) || mensDias < 1 || mensDias > 366)
+        return alert("Dias de renovação: de 1 a 366.");
+      if (servidorUrl && !L.servidorUrlOk(servidorUrl))
+        return alert("Endereço do servidor inválido: cole só a URL do Worker, " +
+          "começando com https:// (nunca token ou senha).");
+      var dados = { custoCadastro: cad, custoRenovacao: ren,
+        mensalidadeValor: mensValor, mensalidadeDias: mensDias,
+        creditoValor: credValor, servidorUrl: servidorUrl,
+        updatedAtMillis: Date.now() };
       if (demo) {
-        demoDados.config.custoCadastro = cad; demoDados.config.custoRenovacao = ren;
+        Object.assign(demoDados.config, dados);
         aplicarDemo(); view = "config"; render();
-        return toast("Custos salvos (demonstração).");
+        return toast("Custos e preços salvos (demonstração).");
       }
-      updateDoc("streaming_config", "sistema",
-        { custoCadastro: cad, custoRenovacao: ren, updatedAtMillis: Date.now() })
-        .then(function () { toast("Custos salvos."); return carregarTudo(); })
+      updateDoc("streaming_config", "sistema", dados)
+        .then(function () { toast("Custos e preços salvos."); return carregarTudo(); })
         .catch(function (e) { alert(erroAmigavel(e)); });
     };
   }
