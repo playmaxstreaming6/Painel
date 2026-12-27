@@ -235,11 +235,14 @@ var StreamingLogic = (function () {
     var v = arredondarDinheiro(config && config.creditoValor);
     return isFinite(v) && v > 0 ? v : 0;
   }
+  /* Compra de créditos pelo revendedor: quantidade mínima de 5.
+     (O ADM adicionar crédito manualmente não tem esse mínimo.) */
+  var CREDITO_MINIMO_COMPRA = 5;
   /* Total da compra de créditos, ou 0 se quantidade/preço inválidos. */
   function totalCreditos(config, quantidade) {
     var q = Math.floor(Number(quantidade));
     var unit = precoCredito(config);
-    if (!unit || !isFinite(q) || q < 1 || q > 1000) return 0;
+    if (!unit || !isFinite(q) || q < CREDITO_MINIMO_COMPRA || q > 1000) return 0;
     return arredondarDinheiro(unit * q);
   }
   /* URL do servidor de pagamentos: só https, sem espaços. Um token
@@ -442,6 +445,7 @@ var StreamingLogic = (function () {
     arredondarDinheiro: arredondarDinheiro, precoMensalidade: precoMensalidade,
     diasMensalidade: diasMensalidade, precoCredito: precoCredito,
     totalCreditos: totalCreditos, servidorUrlOk: servidorUrlOk,
+    CREDITO_MINIMO_COMPRA: CREDITO_MINIMO_COMPRA,
     aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
     validarNovoRevendedor: validarNovoRevendedor,
     perfilRevendedorManual: perfilRevendedorManual,
@@ -1186,8 +1190,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<button class="btn btn-verde" id="pix-gerar">Gerar QR code Pix</button>';
     } else {
       corpo = "<p>Cada crédito custa <b>" + dinheiro(L.precoCredito(config)) + "</b>. " +
+        "Quantidade mínima de <b>" + L.CREDITO_MINIMO_COMPRA + " créditos</b>. " +
         "Escolha a quantidade:</p>" +
-        '<div class="row"><input id="pix-qtd" type="number" min="1" max="1000" value="10" ' +
+        '<div class="row"><input id="pix-qtd" type="number" min="' + L.CREDITO_MINIMO_COMPRA +
+        '" max="1000" value="' + L.CREDITO_MINIMO_COMPRA + '" ' +
         'style="max-width:140px"><span id="pix-total" class="muted"></span></div>' +
         '<button class="btn btn-verde" id="pix-gerar" style="margin-top:.6rem">Gerar QR code Pix</button>';
     }
@@ -1199,7 +1205,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       var atualizarTotal = function () {
         var total = L.totalCreditos(config, qtd.value);
         $("pix-total").textContent = total
-          ? "= " + dinheiro(total) : "Quantidade de 1 a 1000.";
+          ? "= " + dinheiro(total)
+          : "Quantidade mínima de " + L.CREDITO_MINIMO_COMPRA + " créditos (máximo 1000).";
       };
       qtd.oninput = atualizarTotal; atualizarTotal();
     }
@@ -1207,7 +1214,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (gerar) gerar.onclick = function () {
       var quantidade = tipo === "creditos" ? Math.floor(Number(qtd && qtd.value)) : 0;
       if (tipo === "creditos" && !L.totalCreditos(config, quantidade))
-        return alert("Escolha uma quantidade de 1 a 1000 créditos.");
+        return alert("Quantidade mínima de " + L.CREDITO_MINIMO_COMPRA +
+          " créditos. Escolha de " + L.CREDITO_MINIMO_COMPRA + " a 1000 créditos.");
       gerar.disabled = true; gerar.textContent = "Gerando Pix…";
       criarPagamentoPix(tipo, quantidade).then(function (p) {
         pixAberto.pagamento = p; renderPix(); acompanharPix();
