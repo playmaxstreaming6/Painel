@@ -473,17 +473,130 @@ var StreamingLogic = (function () {
       })
       .sort(function (a, b) { return b.quando - a.quando; });
   }
-  function validarCliente(d) {
+  /* Credenciais Xtream de uma URL M3U antiga (cliente cadastrado antes
+     da v4.2): get.php?username=&password= (também user/pass), userinfo
+     (usuario:senha@host), /live|movie|series|playlist/usuario/senha e
+     /usuario/senha[/m3u_plus]. Mesmos formatos que o app aceita
+     (Logic.parseXtreamUrl). Devolve {usuario, senha} ou null. */
+  function decodificarCredencial(v) {
+    var t = String(v == null ? "" : v).replace(/\+/g, " ");
+    try { return decodeURIComponent(t); } catch (e) { return t; }
+  }
+  function extrairCredenciaisUrl(url) {
+    var u = String(url == null ? "" : url).trim()
+      .replace(/&amp;/g, "&").replace(/&#38;/g, "&");
+    if (!u) return null;
+    var q = u.indexOf("?");
+    if (q >= 0) {
+      var usuario = null, senha = null;
+      u.slice(q + 1).split(/[&;]/).forEach(function (par) {
+        var eq = par.indexOf("=");
+        if (eq < 0) return;
+        var k = par.slice(0, eq).trim().toLowerCase();
+        var v = decodificarCredencial(par.slice(eq + 1).trim());
+        if (k === "username" || k === "user" || k === "usuario" || k === "login") usuario = v;
+        else if (k === "password" || k === "pass" || k === "senha") senha = v;
+      });
+      if (usuario && senha) return { usuario: usuario, senha: senha };
+    }
+    var semQuery = q >= 0 ? u.slice(0, q) : u;
+    var frag = semQuery.indexOf("#");
+    if (frag >= 0) semQuery = semQuery.slice(0, frag);
+    var schemeEnd = semQuery.indexOf("://");
+    var resto = schemeEnd >= 0 ? semQuery.slice(schemeEnd + 3) : semQuery;
+    var partes = resto.split("/");
+    if (partes.length < 2 || !partes[0]) return null;
+    var authority = partes[0];
+    var at = authority.lastIndexOf("@");
+    if (at > 0) {
+      var cred = authority.slice(0, at);
+      var colon = cred.indexOf(":");
+      if (colon > 0 && colon < cred.length - 1) {
+        var uu = decodificarCredencial(cred.slice(0, colon));
+        var pp = decodificarCredencial(cred.slice(colon + 1));
+        if (uu && pp) return { usuario: uu, senha: pp };
+      }
+      authority = authority.slice(at + 1);
+    }
+    var seg = partes.slice(1).filter(function (x) { return x !== ""; });
+    if (seg.length < 2) return null;
+    function semExtensao(v) {
+      var l = v.toLowerCase();
+      var exts = [".m3u8", ".m3u", ".ts", ".mp4", ".mkv"];
+      for (var i = 0; i < exts.length; i++)
+        if (l.endsWith(exts[i]) && v.length > exts[i].length)
+          return v.slice(0, v.length - exts[i].length);
+      return v;
+    }
+    var s0 = seg[0].toLowerCase();
+    if ((s0 === "playlist" || s0 === "live" || s0 === "movie" || s0 === "series")
+        && seg.length >= 3) {
+      var u2 = decodificarCredencial(seg[1]);
+      var p2 = semExtensao(decodificarCredencial(seg[2]));
+      return u2 && p2 ? { usuario: u2, senha: p2 } : null;
+    }
+    var saida = seg.length === 3 &&
+      ["m3u_plus", "m3u", "ts", "m3u8", "hls", "mpegts"]
+        .indexOf(seg[2].trim().toLowerCase()) >= 0;
+    if (seg.length === 2 || saida) {
+      var u3 = decodificarCredencial(seg[0]);
+      var p3raw = decodificarCredencial(seg[1]);
+      var p3 = semExtensao(p3raw);
+      if (!u3 || !p3) return null;
+      if (/^(lista|listas|canais|canal|channels|channel|tv|filmes|series|playlist|playlists|get|player_api|index|api)$/
+          .test(u3.toLowerCase())) return null;
+      if (/\.m3u8?$/.test(p3raw.toLowerCase())) return null;
+      return { usuario: u3, senha: p3 };
+    }
+    return null;
+  }
+  /* Chave do aparelho (6 dígitos que o app mostra junto do MAC), mesma
+     derivação do app (Logic.deviceKey): SHA-256 de
+     "maxstreaming-device-key:" + MAC sem dois-pontos maiúsculo,
+     primeiros 4 bytes big-endian % 1000000. O hash em si é assíncrono
+     no navegador (crypto.subtle); aqui ficam o texto a hashear e a
+     conversão do digest em chave. */
+  function textoChaveMac(mac) {
+    return "maxstreaming-device-key:" + macId(mac);
+  }
+  function chaveDeDigest(bytes) {
+    var b = bytes || [];
+    var v = ((b[0] & 0xff) * 16777216) + ((b[1] & 0xff) * 65536) +
+            ((b[2] & 0xff) * 256) + (b[3] & 0xff);
+    return String(v % 1000000).padStart(6, "0");
+  }
+  /* Cadastro de cliente, dois formatos (v4.2):
+     - REVENDA (avulso=false): MAC, nome do cliente (só no painel),
+       nome da playlist, USUÁRIO e SENHA da lista — sem URL M3U. A
+       lista é montada no app com a DNS atual da revenda + essas
+       credenciais; trocar a DNS no painel atualiza o cliente sozinho.
+     - AVULSO do ADM (avulso=true): só MAC, CHAVE do aparelho (6
+       dígitos), nome da playlist e lista M3U. Sem nome do cliente. */
+  function validarCliente(d, avulso) {
     var erros = [];
     if (!macValido(d.mac)) erros.push("MAC inválido: informe os 12 caracteres (ex.: AA:BB:CC:DD:EE:FF).");
-    if (!String(d.nomeCliente || "").trim()) erros.push("Informe o nome do cliente (para você saber quem é no painel).");
-    else if (String(d.nomeCliente).length > 80) erros.push("Nome do cliente: no máximo 80 caracteres.");
+    if (avulso) {
+      if (String(d.nomeCliente || "").length > 80)
+        erros.push("Nome do cliente: no máximo 80 caracteres.");
+    } else {
+      if (!String(d.nomeCliente || "").trim()) erros.push("Informe o nome do cliente (para você saber quem é no painel).");
+      else if (String(d.nomeCliente).length > 80) erros.push("Nome do cliente: no máximo 80 caracteres.");
+    }
     if (!String(d.nomePlaylist || "").trim()) erros.push("Informe o nome da lista (é o nome que aparece no aplicativo, na aba Playlist).");
     else if (String(d.nomePlaylist).length > 80) erros.push("Nome da lista: no máximo 80 caracteres.");
-    var url = String(d.urlM3u || "").trim();
-    if (!url) erros.push("Informe a URL M3U.");
-    else if (url.length > 2000) erros.push("URL M3U: no máximo 2000 caracteres.");
-    else if (!/^https?:\/\/.+/.test(url)) erros.push("URL M3U deve começar com http:// ou https://");
+    if (avulso) {
+      if (!/^\d{6}$/.test(String(d.chave || "").trim()))
+        erros.push("Informe a chave do aparelho: os 6 dígitos que o aplicativo mostra junto do MAC.");
+      var url = String(d.urlM3u || "").trim();
+      if (!url) erros.push("Informe a URL M3U.");
+      else if (url.length > 2000) erros.push("URL M3U: no máximo 2000 caracteres.");
+      else if (!/^https?:\/\/.+/.test(url)) erros.push("URL M3U deve começar com http:// ou https://");
+    } else {
+      if (!String(d.usuario || "").trim()) erros.push("Informe o usuário da lista do cliente.");
+      else if (String(d.usuario).trim().length > 120) erros.push("Usuário da lista: no máximo 120 caracteres.");
+      if (!String(d.senha || "").trim()) erros.push("Informe a senha da lista do cliente.");
+      else if (String(d.senha).trim().length > 120) erros.push("Senha da lista: no máximo 120 caracteres.");
+    }
     return erros;
   }
   return {
@@ -508,6 +621,8 @@ var StreamingLogic = (function () {
     documentoAdminReset: documentoAdminReset,
     adminResetEstado: adminResetEstado,
     validarCliente: validarCliente,
+    extrairCredenciaisUrl: extrairCredenciaisUrl,
+    textoChaveMac: textoChaveMac, chaveDeDigest: chaveDeDigest,
     notificacoesPagamentos: notificacoesPagamentos
   };
 })();
@@ -954,7 +1069,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       clientes: [
         { id: "A1B2C3D4E5F6", mac: "A1:B2:C3:D4:E5:F6", revendedorId: "demo-rev-ana",
           nomeCliente: "Cliente Um (fictício)", nomePlaylist: "Lista Principal",
-          urlM3u: "https://exemplo.com/lista.m3u", dnsItens: [
+          usuario: "clienteum", senha: "senha-ficticia-1", chave: "", urlM3u: "", dnsItens: [
             { nome: "Principal", url: "https://dns1.exemplo.com" },
             { nome: "Reserva", url: "http://dns2.exemplo.com:8080" }],
           licencaVencimentoMillis: agora + 25 * L.DIA,
@@ -962,11 +1077,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
           ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA },
         { id: "112233445566", mac: "11:22:33:44:55:66", revendedorId: "demo-rev-ana",
           nomeCliente: "Cliente Dois (fictício)", nomePlaylist: "Lista Filmes",
-          urlM3u: "https://exemplo.com/filmes.m3u", licencaVencimentoMillis: agora - 1 * L.DIA,
+          usuario: "", senha: "", chave: "",
+          urlM3u: "https://dns1.exemplo.com/get.php?username=clientedois&password=senha-ficticia-2&type=m3u_plus",
+          licencaVencimentoMillis: agora - 1 * L.DIA,
           painelPlanoTipo: "mensalidade", painelVencimentoMillis: agora + 4 * L.DIA, painelAtivo: true,
           ativo: true, createdAtMillis: agora - 31 * L.DIA, updatedAtMillis: agora - 31 * L.DIA },
         { id: "FFEEDDCCBBAA", mac: "FF:EE:DD:CC:BB:AA", revendedorId: "demo-adm",
-          nomeCliente: "Cliente Avulso (fictício)", nomePlaylist: "Max Streaming",
+          nomeCliente: "", nomePlaylist: "Max Streaming",
+          usuario: "", senha: "", chave: "153365",
           urlM3u: "https://exemplo.com/avulso.m3u",
           dnsItens: [{ nome: "Max Streaming", url: "https://dns-max.exemplo.com" }],
           licencaVencimentoMillis: agora + 300 * L.DIA,
@@ -1061,10 +1179,20 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (ehAdmin && view === "usuarios") view = "revendedores";
       if (!ehAdmin && (view === "revendedores" || view === "config")) view = "usuarios";
     }).then(function () {
-      /* Sincroniza o status do painel nos meus clientes (clientes
-         antigos, de antes desse campo, passam a cortar no vencimento;
-         painel renovado reativa todos). Falha aqui não trava a tela. */
-      if (!ehAdmin && eu) return sincronizarStatusPainel(session.uid, eu).catch(function () {});
+      /* Sincroniza o status do painel e a cópia das minhas DNS nos
+         meus clientes (clientes antigos passam a cortar no
+         vencimento; painel renovado reativa todos; DNS trocada vale
+         no app na próxima abertura/atualização dele). Falha aqui não
+         trava a tela. */
+      /* Em sequência: status primeiro (as regras conferem a cópia do
+         painel em qualquer escrita no cliente), depois a DNS. */
+      var cadeia = (!ehAdmin && eu)
+        ? sincronizarStatusPainel(session.uid, eu).catch(function () {})
+        : Promise.resolve();
+      return cadeia.then(function () {
+        return sincronizarDnsNosClientes(session.uid,
+          L.normalizarListaDns(dnsPorDono[session.uid] || []));
+      }).catch(function () {});
     }).catch(function (e) {
       erroCarga = erroAmigavel(e);
     }).then(function () { carregando = false; render(); iniciarPollingNotificacoes(); });
@@ -1512,7 +1640,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     return "<h1>" + (ehAdmin ? "Meus clientes avulsos" : "Meus usuários") + "</h1>" + stats +
       (pixAberto ? '<div class="card" id="pix-card"></div>' : "") +
       '<div class="card"><div class="row">' +
-        '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista ou MAC…" value="' +
+        '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista, usuário ou MAC…" value="' +
           esc(buscaClientes) + '"></div>' +
         '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
           ">+ Adicionar usuário" + custoBotao("cadastro") + "</button>" +
@@ -1528,6 +1656,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (!q) return true;
       return texto(c.nomeCliente).toLowerCase().indexOf(q) >= 0 ||
         (qMac && c.id.indexOf(qMac) >= 0) ||
+        texto(c.usuario).toLowerCase().indexOf(q) >= 0 ||
         texto(c.nomePlaylist).toLowerCase().indexOf(q) >= 0;
     });
   }
@@ -1536,15 +1665,32 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     
     $("lista-clientes").className = exibicao === "lista" ? "lista-compacta" : "";
     $("lista-clientes").innerHTML = lista.length ? lista.map(function (c) {
+      /* Revenda: mostra o USUÁRIO da lista, nunca a senha (nem dentro
+         da URL antiga). Avulso do ADM: mostra a URL M3U, como sempre. */
+      var detalheLista;
+      if (ehAdmin) {
+        detalheLista = '<div class="url detalhe">' + esc(c.urlM3u) + "</div>";
+      } else if (texto(c.usuario)) {
+        detalheLista = '<div class="small muted detalhe">Usuário da lista: <b>' +
+          esc(c.usuario) + "</b> · a lista usa a sua DNS cadastrada</div>";
+      } else {
+        var credAntiga = L.extrairCredenciaisUrl(c.urlM3u);
+        detalheLista = '<div class="small muted detalhe">' + (credAntiga
+          ? "Usuário da lista: <b>" + esc(credAntiga.usuario) +
+            "</b> · lista antiga (URL M3U) — ao editar e salvar, vira usuário/senha"
+          : "Lista antiga (URL M3U) — edite e informe usuário/senha da lista") + "</div>";
+      }
       return '<div class="item-lista"><div class="row">' +
         '<input type="checkbox" class="check sel-cliente" data-id="' + c.id + '"' +
           (selecionados[c.id] ? " checked" : "") + ">" +
-        '<span class="titulo">Cliente: ' + esc(c.nomeCliente || "(sem nome)") + "</span>" + pillLicenca(c) +
+        '<span class="titulo">' + (texto(c.nomeCliente)
+          ? "Cliente: " + esc(c.nomeCliente)
+          : esc(c.nomePlaylist || "Cliente avulso")) + "</span>" + pillLicenca(c) +
         '<span class="mono muted">' + esc(c.mac) + "</span></div>" +
         '<div class="small muted detalhe">Lista no app (aba Playlist): <b>' + esc(c.nomePlaylist || "—") + "</b>" +
         " · Licença até " + dataLabel(c.licencaVencimentoMillis) + "</div>" +
         '<span class="small muted so-lista">Vence ' + dataLabel(c.licencaVencimentoMillis) + "</span>" +
-        '<div class="url detalhe">' + esc(c.urlM3u) + "</div>" +
+        detalheLista +
         '<div class="row" style="margin-top:.5rem">' +
           '<button class="btn" data-editar="' + c.id + '">Editar</button>' +
           '<button class="btn btn-verde" data-renovar30="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
@@ -1573,24 +1719,85 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function clientePorId(id) {
     return clientes.filter(function (c) { return c.id === id; })[0] || null;
   }
+  /* Confere a chave de 6 dígitos com o MAC (mesma derivação do app).
+     Resolve true/false; resolve null quando o navegador não tem
+     crypto.subtle (ex.: demo local sem contexto seguro) — aí o
+     salvamento não trava só por isso, o formato já foi validado. */
+  function conferirChave(mac, chave) {
+    try {
+      var subtle = (typeof crypto !== "undefined" && crypto && crypto.subtle) || null;
+      if (!subtle || typeof TextEncoder === "undefined") return Promise.resolve(null);
+      return subtle.digest("SHA-256", new TextEncoder().encode(L.textoChaveMac(mac)))
+        .then(function (buf) {
+          return L.chaveDeDigest(new Uint8Array(buf)) === String(chave || "").trim();
+        })
+        .catch(function () { return null; });
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
   function renderFormCliente() {
     var box = $("form-cliente");
     if (editandoId === null) { box.innerHTML = ""; return; }
     var novo = editandoId === "";
-    var c = novo ? { mac: "", nomeCliente: "", nomePlaylist: "", urlM3u: "", ativo: true,
+    var c = novo ? { mac: "", nomeCliente: "", nomePlaylist: "", urlM3u: "",
+                     usuario: "", senha: "", chave: "", ativo: true,
                      licencaVencimentoMillis: Date.now() + (ehAdmin ? 365 : 30) * L.DIA }
                  : clientePorId(editandoId);
     if (!c) { editandoId = null; box.innerHTML = ""; return; }
-    box.innerHTML =
-      '<div class="item-lista" style="margin-top:1rem"><h2>' +
-        (novo ? "Adicionar usuário" : "Editar usuário") + "</h2>" +
-      '<div class="grid2">' +
+    /* Revenda: usuário/senha da lista (cliente antigo: extrai da URL
+       M3U). Avulso do ADM: só MAC, chave, nome da playlist e M3U. */
+    var credAntiga = (!ehAdmin && !texto(c.usuario))
+      ? L.extrairCredenciaisUrl(c.urlM3u) : null;
+    var usuarioForm = texto(c.usuario) || (credAntiga ? credAntiga.usuario : "");
+    var senhaForm = texto(c.senha) || (credAntiga ? credAntiga.senha : "");
+    var minhasDns = L.normalizarListaDns(dnsPorDono[session.uid] || []);
+    var campos;
+    if (ehAdmin) {
+      campos =
+        '<div><label>MAC do aparelho</label><input id="f-mac" class="mono" placeholder="AA:BB:CC:DD:EE:FF" value="' +
+          esc(c.mac) + '"' + (novo ? "" : " disabled") + "></div>" +
+        '<div><label>Chave do aparelho (6 dígitos, aparece no aplicativo junto do MAC)</label>' +
+          '<input id="f-chave" class="mono" inputmode="numeric" maxlength="6" placeholder="Ex.: 123456" value="' +
+          esc(c.chave) + '"></div>' +
+        '<div><label>Nome da lista (aparece no aplicativo, na aba Playlist)</label><input id="f-playlist" maxlength="80" placeholder="Ex.: Max Streaming" value="' + esc(c.nomePlaylist) + '"></div>' +
+        '<div><label>Lista M3U deste MAC</label><input id="f-url" placeholder="http://servidor/get.php?username=...&password=..." value="' + esc(c.urlM3u) + '"></div>';
+    } else {
+      campos =
         '<div><label>MAC do aparelho</label><input id="f-mac" class="mono" placeholder="AA:BB:CC:DD:EE:FF" value="' +
           esc(c.mac) + '"' + (novo ? "" : " disabled") + "></div>" +
         '<div><label>Nome do cliente (só você vê, no painel)</label><input id="f-nome" maxlength="80" placeholder="Ex.: João da Silva" value="' + esc(c.nomeCliente) + '"></div>' +
         '<div><label>Nome da lista (aparece no aplicativo, na aba Playlist)</label><input id="f-playlist" maxlength="80" placeholder="Ex.: Lista do João" value="' + esc(c.nomePlaylist) + '"></div>' +
-        '<div><label>URL M3U do cliente deste MAC</label><input id="f-url" placeholder="http://servidor/get.php?username=...&password=..." value="' + esc(c.urlM3u) + '"></div>' +
-      "</div>" +
+        '<div><label>Usuário da lista</label><input id="f-usuario" maxlength="120" autocomplete="off" placeholder="Usuário da lista do cliente" value="' + esc(usuarioForm) + '"></div>' +
+        '<div><label>Senha da lista</label><input id="f-senha" type="password" maxlength="120" autocomplete="off" placeholder="Senha da lista do cliente" value="' + esc(senhaForm) + '"></div>';
+    }
+    var aviso;
+    if (ehAdmin) {
+      aviso = '<p class="muted small">Cliente avulso: só MAC, chave, nome da lista e lista M3U. ' +
+        "A chave tem que ser a que o aplicativo mostra neste aparelho, junto do MAC — " +
+        "se não conferir com o MAC, o painel não salva (provável erro de digitação).</p>";
+    } else if (!minhasDns.length) {
+      aviso = '<p class="muted small"><b>Você ainda não cadastrou nenhuma DNS.</b> ' +
+        "Cadastre a sua DNS em <b>Minhas DNS</b>: é com ela (mais o usuário e a senha da lista) " +
+        "que o aplicativo monta a lista do cliente. Pode salvar o cliente agora e cadastrar a DNS " +
+        "depois — ao salvar a DNS, ela vale para os clientes já cadastrados.</p>";
+    } else {
+      aviso = '<p class="muted small">A lista do cliente é montada no aplicativo com a <b>sua DNS ' +
+        "cadastrada</b> + este usuário e senha. Se você atualizar ou trocar a DNS em <b>Minhas DNS</b>, " +
+        "o aplicativo pega a DNS nova automaticamente na próxima abertura/atualização — " +
+        "não precisa mexer no cliente.</p>";
+    }
+    if (credAntiga)
+      aviso += '<p class="muted small">Usuário e senha preenchidos da lista antiga (URL M3U) deste ' +
+        "cliente. Ao salvar, ele passa a usar usuário/senha com a sua DNS.</p>";
+    else if (!ehAdmin && !novo && texto(c.urlM3u) && !texto(c.usuario))
+      aviso += '<p class="muted small">Este cliente ainda está no formato antigo (URL M3U) e não deu ' +
+        "para identificar usuário/senha nela. Informe o usuário e a senha da lista para salvar.</p>";
+    box.innerHTML =
+      '<div class="item-lista" style="margin-top:1rem"><h2>' +
+        (novo ? "Adicionar usuário" : "Editar usuário") + "</h2>" +
+      '<div class="grid2">' + campos + "</div>" +
+      aviso +
       '<div class="grid3">' +
         '<div><label>Licença (dias a partir de hoje)</label><input id="f-dias" type="number" min="1" max="3650" value="' +
           (novo ? (ehAdmin ? 365 : 30) : "") + '" placeholder="ex.: 30"></div>' +
@@ -1633,17 +1840,47 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     };
     $("f-cancelar").onclick = function () { editandoId = null; renderFormCliente(); };
     $("f-salvar").onclick = function () {
-      var dados = {
-        mac: L.formatarMac($("f-mac").value),
-        nomeCliente: texto($("f-nome").value),
-        nomePlaylist: texto($("f-playlist").value),
-        urlM3u: texto($("f-url").value),
-        licencaVencimentoMillis: licencaEscolhida(),
-        ativo: $("f-ativo").value === "1"
-      };
-      var erros = L.validarCliente(dados);
+      var dados;
+      if (ehAdmin) {
+        dados = {
+          mac: L.formatarMac($("f-mac").value),
+          /* Avulso novo grava nomeCliente ""; avulso antigo que tenha
+             nome mantém o valor (o campo não aparece, nada se perde).
+             usuario/senha existentes também são preservados. */
+          nomeCliente: novo ? "" : texto(c.nomeCliente),
+          nomePlaylist: texto($("f-playlist").value),
+          chave: texto($("f-chave").value),
+          urlM3u: texto($("f-url").value),
+          usuario: novo ? "" : texto(c.usuario),
+          senha: novo ? "" : texto(c.senha),
+          licencaVencimentoMillis: licencaEscolhida(),
+          ativo: $("f-ativo").value === "1"
+        };
+      } else {
+        dados = {
+          mac: L.formatarMac($("f-mac").value),
+          nomeCliente: texto($("f-nome").value),
+          nomePlaylist: texto($("f-playlist").value),
+          usuario: texto($("f-usuario").value),
+          senha: texto($("f-senha").value),
+          /* Agora é usuário/senha em vez da lista: a URL M3U antiga é
+             limpa. A chave existente (se houver) é preservada. */
+          urlM3u: "",
+          chave: novo ? "" : texto(c.chave),
+          licencaVencimentoMillis: licencaEscolhida(),
+          ativo: $("f-ativo").value === "1"
+        };
+      }
+      var erros = L.validarCliente(dados, ehAdmin);
       if (erros.length) return alert(erros.join("\n"));
-      salvarCliente(novo ? null : c, dados);
+      if (!ehAdmin) return salvarCliente(novo ? null : c, dados);
+      conferirChave(dados.mac, dados.chave).then(function (confere) {
+        if (confere === false)
+          return alert("A chave não confere com o MAC. Confira os 6 dígitos que o " +
+            "aplicativo mostra junto do MAC neste aparelho (provável erro de digitação) " +
+            "e tente de novo.");
+        salvarCliente(novo ? null : c, dados);
+      });
     };
   }
   function ligarUsuarios() {
@@ -1694,8 +1931,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       : { painelPlanoTipo: c.painelPlanoTipo || "adm",
           painelVencimentoMillis: num(c.painelVencimentoMillis),
           painelAtivo: c.painelAtivo !== false };
-    return Object.assign({}, status, { mac: c.mac, revendedorId: c.revendedorId, nomeCliente: c.nomeCliente,
-      nomePlaylist: c.nomePlaylist, urlM3u: c.urlM3u,
+    return Object.assign({}, status, { mac: c.mac, revendedorId: c.revendedorId,
+      nomeCliente: texto(c.nomeCliente), nomePlaylist: c.nomePlaylist,
+      // Revenda: usuario/senha da lista e urlM3u "". Avulso: urlM3u +
+      // chave. Os três campos vão sempre ("" quando não se aplicam),
+      // para nenhuma reescrita (cadastro/edição/renovação com débito)
+      // apagar credencial nem chave.
+      usuario: texto(c.usuario), senha: texto(c.senha), chave: texto(c.chave),
+      urlM3u: texto(c.urlM3u),
       // Cópia das DNS do dono: é daqui que o app lê as DNS do
       // revendedor daquele MAC (streaming_dns é privado dono/ADM).
       dnsItens: L.normalizarListaDns(dnsPorDono[c.revendedorId] || c.dnsItens || []),
@@ -1745,7 +1988,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
           "renovacao", custoEd)
       : updateDoc("streaming_clientes", existente.id, Object.assign({},
           (eu && existente.revendedorId === session.uid) ? L.statusPainelCliente(eu) : {},
-          { nomeCliente: dados.nomeCliente, nomePlaylist: dados.nomePlaylist, urlM3u: dados.urlM3u,
+          { nomeCliente: dados.nomeCliente, nomePlaylist: dados.nomePlaylist,
+            usuario: texto(dados.usuario), senha: texto(dados.senha),
+            chave: texto(dados.chave), urlM3u: texto(dados.urlM3u),
             licencaVencimentoMillis: dados.licencaVencimentoMillis, ativo: dados.ativo,
             updatedAtMillis: agora }));
     promessaEd.then(function () {
@@ -2178,8 +2423,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       "Para <b>ver ou trocar uma DNS que já está cadastrada</b> (ex.: a DNS mudou), toque em " +
       "<b>👁 Ver / ✏️ Editar</b> nela, apague a antiga, escreva a nova no lugar e salve.</p>" +
       (dnsCarregando ? '<p class="muted">Carregando DNS…</p>' : "") +
-      (linhas || '<p class="muted">Nenhuma DNS cadastrada. Sem DNS aqui, o app usa o ' +
-        "endereço da própria URL M3U de cada cliente.</p>") +
+      (linhas || '<p class="muted">Nenhuma DNS cadastrada. Sem DNS aqui, o cliente ' +
+        "cadastrado com usuário/senha não carrega a lista no aplicativo (cliente antigo " +
+        "ou avulso com URL M3U usa o endereço da própria URL).</p>") +
       '<div class="grid2" style="margin-top:1rem">' +
       '<div><label>Nome da nova DNS (opcional)</label>' +
       '<input id="dns-novo-nome" maxlength="40" placeholder="Ex.: Reserva"></div>' +
@@ -2285,14 +2531,22 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         return c.revendedorId === donoId;
       }).length);
     }
+    var itensNorm = L.normalizarListaDns(itens);
     return queryEqualsTodos("streaming_clientes", "revendedorId", donoId)
       .then(function (lista) {
         var agora = Date.now();
+        /* Só quem está desatualizado: a abertura do painel também
+           sincroniza, sem regravar todo mundo à toa. A escrita é
+           parcial (máscara) — nunca toca usuario/senha/chave. */
+        var alvo = lista.filter(function (c) {
+          return JSON.stringify(L.normalizarListaDns(c.dnsItens || [])) !==
+            JSON.stringify(itensNorm);
+        });
         var lotes = [];
-        for (var i = 0; i < lista.length; i += 400) {
-          lotes.push(lista.slice(i, i + 400).map(function (c) {
+        for (var i = 0; i < alvo.length; i += 400) {
+          lotes.push(alvo.slice(i, i + 400).map(function (c) {
             return writeUpdate("streaming_clientes", c.id,
-              { dnsItens: itens, updatedAtMillis: agora },
+              { dnsItens: itensNorm, updatedAtMillis: agora },
               { mask: ["dnsItens", "updatedAtMillis"] });
           }));
         }
