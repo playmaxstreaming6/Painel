@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Max Streaming — Minha lista e ativação</title>
+<meta name="description" content="Coloque sua lista M3U no Max Streaming e ative seu aparelho pelo Pix.">
+<style>
+  :root {
+    --fundo: #070b1a;
+    --cartao: #101736;
+    --cartao2: #0b1129;
+    --borda: #27306b;
+    --texto: #eef1ff;
+    --suave: #a7b0e8;
+    --azul: #2ea8ff;
+    --roxo: #8b5cff;
+    --verde: #2fe6a8;
+    --vermelho: #ff6b81;
+    --amarelo: #ffd166;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    color: var(--texto);
+    background:
+      radial-gradient(700px 420px at 85% -80px, rgba(139, 92, 255, .38), transparent 65%),
+      radial-gradient(640px 400px at -10% 10%, rgba(46, 168, 255, .30), transparent 65%),
+      var(--fundo);
+    padding: 20px 14px 44px;
+  }
+  main { max-width: 560px; margin: 0 auto; }
+  header { text-align: center; margin: 10px 0 18px; }
+  .logo {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 58px; height: 58px; border-radius: 16px; margin-bottom: 10px;
+    background: linear-gradient(135deg, var(--azul), var(--roxo));
+    box-shadow: 0 0 26px rgba(84, 120, 255, .55);
+    font-size: 28px; font-weight: 800; color: #fff;
+  }
+  h1 { margin: 0; font-size: 30px; letter-spacing: .3px; }
+  h1 .max { color: var(--azul); }
+  .subtitulo { margin: 6px 0 0; color: var(--suave); font-size: 15px; }
+  .abas {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    background: var(--cartao2); border: 1px solid var(--borda);
+    border-radius: 16px; padding: 6px; margin-bottom: 14px;
+  }
+  .abas button {
+    border: 0; border-radius: 11px; padding: 14px 8px; cursor: pointer;
+    background: transparent; color: var(--suave);
+    font-size: 17px; font-weight: 700;
+  }
+  .abas button.ativa {
+    color: #fff;
+    background: linear-gradient(135deg, var(--azul), var(--roxo));
+    box-shadow: 0 4px 18px rgba(84, 120, 255, .45);
+  }
+  .cartao {
+    background: linear-gradient(180deg, var(--cartao), var(--cartao2));
+    border: 1px solid var(--borda); border-radius: 18px;
+    padding: 20px 18px; margin-bottom: 14px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .38);
+  }
+  h2 { margin: 0 0 6px; font-size: 20px; }
+  h3 { margin: 0 0 6px; font-size: 17px; }
+  p { margin: 0 0 12px; line-height: 1.5; }
+  .suave { color: var(--suave); font-size: 14px; }
+  label { display: block; font-weight: 700; margin: 14px 0 6px; font-size: 15px; }
+  input, textarea {
+    width: 100%; padding: 13px 12px; border-radius: 12px;
+    border: 1px solid var(--borda); background: #080d24; color: var(--texto);
+    font-size: 16px; outline: none;
+  }
+  input:focus, textarea:focus {
+    border-color: var(--azul);
+    box-shadow: 0 0 0 3px rgba(46, 168, 255, .25);
+  }
+  .mac { text-transform: uppercase; letter-spacing: 1.5px; font-weight: 700; }
+  .ajuda { color: var(--suave); font-size: 13.5px; margin-top: 6px; line-height: 1.45; }
+  .botao {
+    display: block; width: 100%; border: 0; border-radius: 13px;
+    padding: 15px 14px; margin-top: 18px; cursor: pointer;
+    background: linear-gradient(135deg, var(--azul), var(--roxo));
+    color: #fff; font-size: 17px; font-weight: 800;
+    box-shadow: 0 6px 22px rgba(84, 120, 255, .42);
+  }
+  .botao:disabled { opacity: .55; cursor: default; box-shadow: none; }
+  .botao.secundario {
+    background: #18204d; border: 1px solid var(--borda); box-shadow: none;
+    font-size: 15px; padding: 12px;
+  }
+  .aviso {
+    border-radius: 12px; padding: 12px 14px; margin-top: 14px;
+    font-size: 15px; line-height: 1.5; display: none;
+  }
+  .aviso.erro { display: block; background: rgba(255, 107, 129, .14); border: 1px solid var(--vermelho); }
+  .aviso.ok { display: block; background: rgba(47, 230, 168, .13); border: 1px solid var(--verde); }
+  .aviso.info { display: block; background: rgba(46, 168, 255, .13); border: 1px solid var(--azul); }
+  .estado {
+    border-radius: 14px; padding: 14px; margin-bottom: 6px;
+    border: 1px solid var(--borda); background: rgba(46, 168, 255, .09);
+    font-size: 16px; line-height: 1.55;
+  }
+  .estado b { color: var(--verde); }
+  .estado .vencido { color: var(--vermelho); }
+  .oferta { font-size: 17px; line-height: 1.6; }
+  .oferta .valor { font-size: 30px; font-weight: 800; color: var(--verde); }
+  .qr { text-align: center; margin-top: 8px; }
+  .qr img {
+    width: min(270px, 82vw); height: auto; border-radius: 14px;
+    background: #fff; padding: 10px;
+  }
+  .copia { margin-top: 14px; }
+  .copia textarea { font-size: 13px; min-height: 74px; resize: vertical; word-break: break-all; }
+  .divisor { border: 0; border-top: 1px solid var(--borda); margin: 22px 0 4px; }
+  .oculto { display: none !important; }
+  footer { text-align: center; color: var(--suave); font-size: 13px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo" aria-hidden="true">▶</div>
+    <h1><span class="max">Max</span> Streaming</h1>
+    <p class="subtitulo">Sua lista e a ativação do seu aparelho, em um só lugar.</p>
+  </header>
+
+  <nav class="abas" aria-label="Opções">
+    <button type="button" id="aba-lista" class="ativa">Minha lista</button>
+    <button type="button" id="aba-ativacao">Ativação</button>
+  </nav>
+
+  <!-- ============ Minha lista ============ -->
+  <section id="painel-lista">
+    <div class="cartao">
+      <h2>Minha lista</h2>
+      <p class="suave">Entre com o MAC e a chave do aparelho para colocar ou trocar o link da sua lista.</p>
+
+      <label for="lista-mac">MAC do aparelho</label>
+      <input id="lista-mac" class="mac" type="text" inputmode="text" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+      <label for="lista-chave">Chave do aparelho (6 dígitos)</label>
+      <input id="lista-chave" type="text" inputmode="numeric" autocomplete="off"
+             spellcheck="false" placeholder="123456" maxlength="6">
+      <p class="ajuda">Onde achar: abra o aplicativo Max Streaming. Na tela de ativação e em
+        Configurações aparecem o <b>MAC</b> e a <b>chave</b> do aparelho.</p>
+
+      <div id="lista-senha-wrap" class="oculto">
+        <label for="lista-senha">Senha deste site</label>
+        <input id="lista-senha" type="password" autocomplete="current-password" maxlength="64"
+               placeholder="Sua senha">
+        <p class="ajuda">Você colocou uma senha para proteger o acesso ao seu link aqui no site.</p>
+      </div>
+
+      <button type="button" class="botao" id="lista-acessar">Acessar</button>
+      <div class="aviso" id="lista-aviso" role="alert"></div>
+    </div>
+
+    <div class="cartao oculto" id="lista-config">
+      <div class="estado" id="lista-estado"></div>
+
+      <label for="lista-nome">Nome da lista</label>
+      <input id="lista-nome" type="text" maxlength="80" placeholder="Minha lista">
+      <p class="ajuda">É o nome que aparece no aplicativo, na aba Playlist.</p>
+
+      <label for="lista-url">Link da lista (M3U)</label>
+      <input id="lista-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+             maxlength="2000" placeholder="https://...">
+      <button type="button" class="botao" id="lista-salvar">Salvar lista</button>
+      <div class="aviso" id="lista-salvar-aviso" role="alert"></div>
+
+      <hr class="divisor">
+      <h3 id="senha-titulo">Senha do site</h3>
+      <p class="suave" id="senha-explicacao">Crie uma senha para que só você consiga ver e
+        trocar o link da sua lista aqui neste site. Sem a senha, ninguém acessa seu link
+        mesmo sabendo o MAC e a chave.</p>
+      <div id="senha-atual-wrap" class="oculto">
+        <label for="senha-atual">Senha atual</label>
+        <input id="senha-atual" type="password" autocomplete="current-password" maxlength="64">
+      </div>
+      <label for="senha-nova" id="senha-nova-label">Nova senha</label>
+      <input id="senha-nova" type="password" autocomplete="new-password" maxlength="64"
+             placeholder="Pelo menos 4 caracteres">
+      <label for="senha-confirma">Repita a nova senha</label>
+      <input id="senha-confirma" type="password" autocomplete="new-password" maxlength="64">
+      <button type="button" class="botao secundario" id="senha-salvar">Salvar senha</button>
+      <div class="aviso" id="senha-aviso" role="alert"></div>
+    </div>
+  </section>
+
+  <!-- ============ Ativação ============ -->
+  <section id="painel-ativacao" class="oculto">
+    <div class="cartao">
+      <h2>Ativação</h2>
+      <div id="ativacao-oferta" class="oferta">
+        <p class="suave">Carregando a oferta…</p>
+      </div>
+
+      <label for="ativacao-mac">MAC do aparelho</label>
+      <input id="ativacao-mac" class="mac" type="text" inputmode="text" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+      <p class="ajuda">O MAC aparece na tela de ativação do aplicativo e em Configurações.
+        Confira bem: a ativação vai para esse aparelho.</p>
+
+      <button type="button" class="botao" id="ativacao-gerar" disabled>Gerar QR Code Pix</button>
+      <div class="aviso" id="ativacao-aviso" role="alert"></div>
+
+      <div id="ativacao-qr" class="oculto">
+        <div class="qr"><img id="ativacao-qr-img" alt="QR Code Pix para pagar a ativação"></div>
+        <p class="suave" id="ativacao-qr-info" style="text-align:center"></p>
+        <div class="copia">
+          <label for="ativacao-copia">Pix copia e cola</label>
+          <textarea id="ativacao-copia" readonly></textarea>
+          <button type="button" class="botao secundario" id="ativacao-copiar">Copiar código Pix</button>
+        </div>
+        <div class="aviso info" id="ativacao-status">Aguardando o pagamento… assim que o Pix
+          cair, a ativação entra sozinha nesta tela.</div>
+      </div>
+    </div>
+  </section>
+
+  <footer>Max Streaming</footer>
+</main>
+
+<script>
+"use strict";
+var WORKER_URL = "https://maxstreaming-servidor.maxxhummer6.workers.dev";
+
+/* ---------- lógica pura (formatação/validação) ---------- */
+function normalizarMac(mac) {
+  var limpo = String(mac || "").replace(/[:\-\s]/g, "").toUpperCase();
+  return /^[0-9A-F]{12}$/.test(limpo) ? limpo : "";
+}
+function formatarMac(valor) {
+  var limpo = String(valor || "").replace(/[^0-9A-Fa-f]/g, "").toUpperCase().slice(0, 12);
+  var partes = [];
+  for (var i = 0; i < limpo.length; i += 2) partes.push(limpo.slice(i, i + 2));
+  return partes.join(":");
+}
+function formatarValor(valor) {
+  var n = Number(valor) || 0;
+  return "R$ " + n.toFixed(2).replace(".", ",");
+}
+function formatarData(millis) {
+  var d = new Date(Number(millis) || 0);
+  function p(x) { return String(x).padStart(2, "0"); }
+  return p(d.getDate()) + "/" + p(d.getMonth() + 1) + "/" + d.getFullYear();
+}
+function textoEstado(d) {
+  if (!d || !d.existe) {
+    var teste = d && d.oferta ? Number(d.oferta.testeDias) || 0 : 0;
+    return teste > 0
+      ? "Este aparelho ainda não tem lista aqui. Salve sua lista abaixo e ganhe " +
+        teste + (teste === 1 ? " dia" : " dias") + " de teste grátis."
+      : "Este aparelho ainda não tem lista aqui. Salve sua lista abaixo.";
+  }
+  if (d.estado === "ativado")
+    return "Aparelho ativado até " + formatarData(d.licencaVencimentoMillis) + ".";
+  if (d.estado === "teste") {
+    var dias = Number(d.diasRestantesTeste) || 0;
+    return "Você está no teste grátis: " + (dias === 1 ? "resta 1 dia" : "restam " + dias + " dias") +
+      " (até " + formatarData(d.licencaVencimentoMillis) + "). " +
+      "Para continuar depois, use a aba Ativação.";
+  }
+  if (d.estado === "vencido")
+    return "O prazo deste aparelho venceu em " + formatarData(d.licencaVencimentoMillis) +
+      ". Use a aba Ativação para ativar de novo.";
+  return "Salve sua lista abaixo para usar no aplicativo.";
+}
+
+/* ---------- comunicação com o servidor ---------- */
+function chamar(caminho, opcoes) {
+  var controle = window.AbortController ? new AbortController() : null;
+  var timer = controle ? setTimeout(function () { controle.abort(); }, 20000) : null;
+  var init = { method: (opcoes && opcoes.method) || "GET", headers: {} };
+  if (controle) init.signal = controle.signal;
+  if (opcoes && opcoes.body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opcoes.body);
+  }
+  return fetch(WORKER_URL + caminho, init).then(function (res) {
+    if (timer) clearTimeout(timer);
+    return res.json().catch(function () { return null; }).then(function (dados) {
+      if (!dados || typeof dados !== "object")
+        throw new Error("O servidor não respondeu direito. Tente de novo em alguns minutos.");
+      return dados;
+    });
+  }, function () {
+    if (timer) clearTimeout(timer);
+    throw new Error("Sem conexão com o servidor. Confira sua internet e tente de novo.");
+  });
+}
+function post(caminho, body) { return chamar(caminho, { method: "POST", body: body }); }
+
+/* ---------- tela ---------- */
+function el(id) { return document.getElementById(id); }
+function mostrarAviso(id, texto, tipo) {
+  var caixa = el(id);
+  caixa.textContent = texto || "";
+  caixa.className = "aviso" + (texto ? " " + (tipo || "erro") : "");
+}
+function ligarFormatoMac(input) {
+  input.addEventListener("input", function () {
+    var formatado = formatarMac(input.value);
+    if (input.value !== formatado) input.value = formatado;
+  });
+}
+ligarFormatoMac(el("lista-mac"));
+ligarFormatoMac(el("ativacao-mac"));
+el("lista-chave").addEventListener("input", function () {
+  this.value = this.value.replace(/\D/g, "").slice(0, 6);
+});
+
+/* Abas */
+function mostrarAba(qual) {
+  var lista = qual === "lista";
+  el("painel-lista").classList.toggle("oculto", !lista);
+  el("painel-ativacao").classList.toggle("oculto", lista);
+  el("aba-lista").classList.toggle("ativa", lista);
+  el("aba-ativacao").classList.toggle("ativa", !lista);
+}
+el("aba-lista").addEventListener("click", function () { mostrarAba("lista"); });
+el("aba-ativacao").addEventListener("click", function () { mostrarAba("ativacao"); });
+
+/* ----- Minha lista ----- */
+// Fica só na memória da página (nada de salvar senha/link no aparelho).
+var acesso = null; // {mac, chave, senha, temSenha}
+
+function limparAcesso() {
+  acesso = null;
+  el("lista-config").classList.add("oculto");
+  el("lista-nome").value = "";
+  el("lista-url").value = "";
+  el("senha-atual").value = "";
+  el("senha-nova").value = "";
+  el("senha-confirma").value = "";
+  mostrarAviso("lista-salvar-aviso", "");
+  mostrarAviso("senha-aviso", "");
+}
+// Se trocar MAC/chave, o link da tela some até acessar de novo.
+["lista-mac", "lista-chave"].forEach(function (id) {
+  el(id).addEventListener("input", function () {
+    if (acesso) { limparAcesso(); mostrarAviso("lista-aviso", ""); }
+  });
+});
+
+function aplicarEstado(d) {
+  var caixa = el("lista-estado");
+  caixa.textContent = "";
+  var forte = document.createElement("b");
+  if (d.estado === "vencido") forte.className = "vencido";
+  forte.textContent = d.estado === "ativado" ? "Ativado"
+    : d.estado === "teste" ? "Teste grátis"
+    : d.estado === "vencido" ? "Vencido" : "Sem lista";
+  caixa.appendChild(forte);
+  caixa.appendChild(document.createTextNode(" — " + textoEstado(d)));
+  el("lista-nome").value = d.nomePlaylist || "Minha lista";
+  el("lista-url").value = d.urlM3u || "";
+  el("lista-config").classList.remove("oculto");
+  atualizarSecaoSenha(!!d.temSenha);
+}
+function atualizarSecaoSenha(temSenha) {
+  if (acesso) acesso.temSenha = temSenha;
+  el("senha-titulo").textContent = temSenha ? "Trocar a senha do site" : "Criar senha do site";
+  el("senha-atual-wrap").classList.toggle("oculto", !temSenha);
+  el("senha-nova-label").textContent = temSenha ? "Nova senha" : "Senha";
+  el("senha-explicacao").textContent = temSenha
+    ? "Este aparelho já tem senha neste site: só quem sabe a senha vê e troca o link da lista aqui."
+    : "Crie uma senha para que só você consiga ver e trocar o link da sua lista aqui " +
+      "neste site. Sem a senha, ninguém acessa seu link mesmo sabendo o MAC e a chave.";
+}
+
+function acessar() {
+  var mac = el("lista-mac").value;
+  var chave = el("lista-chave").value.trim();
+  var senha = el("lista-senha").value;
+  if (!normalizarMac(mac)) {
+    mostrarAviso("lista-aviso", "Confira o MAC: são 12 letras e números, como AA:BB:CC:DD:EE:FF.");
+    return;
+  }
+  if (!/^\d{6}$/.test(chave)) {
+    mostrarAviso("lista-aviso", "Confira a chave: são os 6 dígitos que o aplicativo mostra junto do MAC.");
+    return;
+  }
+  var botao = el("lista-acessar");
+  botao.disabled = true;
+  mostrarAviso("lista-aviso", "");
+  var body = { mac: mac, chave: chave };
+  if (senha) body.senha = senha;
+  post("/cliente/acessar", body).then(function (d) {
+    if (!d.ok) { mostrarAviso("lista-aviso", d.erro || "Não foi possível acessar."); return; }
+    if (d.gerenciado) {
+      limparAcesso();
+      mostrarAviso("lista-aviso", d.mensagem || d.erro ||
+        "Este aparelho é atendido por um revendedor ou pelo administrador. Procure quem te atende.");
+      return;
+    }
+    if (d.precisaSenha) {
+      limparAcesso();
+      el("lista-senha-wrap").classList.remove("oculto");
+      mostrarAviso("lista-aviso",
+        senha ? "Senha incorreta. Confira e tente de novo."
+              : (d.mensagem || "Digite a senha deste site para continuar."), "info");
+      el("lista-senha").focus();
+      return;
+    }
+    acesso = { mac: mac, chave: chave, senha: senha, temSenha: !!d.temSenha };
+    aplicarEstado(d);
+    mostrarAviso("lista-aviso", "Acesso liberado. Sua lista fica aqui embaixo.", "ok");
+    el("lista-config").scrollIntoView({ behavior: "smooth", block: "start" });
+  }).catch(function (e) {
+    mostrarAviso("lista-aviso", e.message);
+  }).then(function () { botao.disabled = false; });
+}
+el("lista-acessar").addEventListener("click", acessar);
+
+el("lista-salvar").addEventListener("click", function () {
+  if (!acesso) { mostrarAviso("lista-salvar-aviso", "Acesse primeiro com MAC e chave."); return; }
+  var url = el("lista-url").value.trim();
+  if (!/^https?:\/\/.+/.test(url)) {
+    mostrarAviso("lista-salvar-aviso",
+      "Cole o link completo da sua lista, começando com http:// ou https://.");
+    return;
+  }
+  var botao = el("lista-salvar");
+  botao.disabled = true;
+  mostrarAviso("lista-salvar-aviso", "");
+  var body = { mac: acesso.mac, chave: acesso.chave,
+               nomePlaylist: el("lista-nome").value.trim(), urlM3u: url };
+  if (acesso.senha) body.senha = acesso.senha;
+  post("/cliente/lista", body).then(function (d) {
+    if (d.precisaSenha) {
+      limparAcesso();
+      el("lista-senha-wrap").classList.remove("oculto");
+      mostrarAviso("lista-aviso", "Digite a senha deste site e acesse de novo.", "info");
+      return;
+    }
+    if (!d.ok) { mostrarAviso("lista-salvar-aviso", d.erro || "Não foi possível salvar."); return; }
+    aplicarEstado(d);
+    mostrarAviso("lista-salvar-aviso",
+      "Lista salva! Abra o aplicativo: ela já aparece na aba Playlist.", "ok");
+  }).catch(function (e) {
+    mostrarAviso("lista-salvar-aviso", e.message);
+  }).then(function () { botao.disabled = false; });
+});
+
+el("senha-salvar").addEventListener("click", function () {
+  if (!acesso) { mostrarAviso("senha-aviso", "Acesse primeiro com MAC e chave."); return; }
+  var nova = el("senha-nova").value;
+  var confirma = el("senha-confirma").value;
+  if (nova.length < 4) {
+    mostrarAviso("senha-aviso", "A senha precisa ter pelo menos 4 caracteres.");
+    return;
+  }
+  if (nova !== confirma) {
+    mostrarAviso("senha-aviso", "As duas senhas não são iguais. Confira e tente de novo.");
+    return;
+  }
+  var botao = el("senha-salvar");
+  botao.disabled = true;
+  mostrarAviso("senha-aviso", "");
+  var body = { mac: acesso.mac, chave: acesso.chave, novaSenha: nova };
+  if (acesso.temSenha) body.senhaAtual = el("senha-atual").value;
+  post("/cliente/senha", body).then(function (d) {
+    if (!d.ok) { mostrarAviso("senha-aviso", d.erro || "Não foi possível salvar a senha."); return; }
+    acesso.senha = nova;
+    el("lista-senha").value = nova;
+    el("lista-senha-wrap").classList.remove("oculto");
+    el("senha-atual").value = "";
+    el("senha-nova").value = "";
+    el("senha-confirma").value = "";
+    atualizarSecaoSenha(true);
+    mostrarAviso("senha-aviso",
+      "Senha salva! Da próxima vez, o site vai pedir essa senha para mostrar seu link.", "ok");
+  }).catch(function (e) {
+    mostrarAviso("senha-aviso", e.message);
+  }).then(function () { botao.disabled = false; });
+});
+
+/* ----- Ativação ----- */
+var oferta = null;
+var conferencia = null; // {timer, tentativas, pagamentoId, expiraEmMillis}
+
+function pararConferencia() {
+  if (conferencia && conferencia.timer) clearInterval(conferencia.timer);
+  conferencia = null;
+}
+function carregarOferta() {
+  chamar("/ativacao/oferta").then(function (d) {
+    var caixa = el("ativacao-oferta");
+    caixa.textContent = "";
+    if (!d.ok || !d.disponivel) {
+      oferta = null;
+      var p = document.createElement("p");
+      p.textContent = "A ativação está indisponível no momento. Fale com o administrador.";
+      caixa.appendChild(p);
+      el("ativacao-gerar").disabled = true;
+      return;
+    }
+    oferta = d;
+    var valor = document.createElement("span");
+    valor.className = "valor";
+    valor.textContent = formatarValor(d.ativacaoValor);
+    caixa.appendChild(valor);
+    var dias = Number(d.ativacaoDias) || 0;
+    var texto = " por " + dias + (dias === 1 ? " dia" : " dias") + " de ativação, pago no Pix.";
+    var teste = Number(d.testeDias) || 0;
+    if (teste > 0)
+      texto += " Sem ativar, sua lista funciona em teste grátis por " +
+        teste + (teste === 1 ? " dia" : " dias") + " (aba Minha lista).";
+    caixa.appendChild(document.createTextNode(texto));
+    el("ativacao-gerar").disabled = false;
+  }).catch(function (e) {
+    el("ativacao-oferta").textContent = e.message;
+  });
+}
+
+function conferirPagamento() {
+  if (!conferencia) return;
+  conferencia.tentativas++;
+  var atual = conferencia;
+  chamar("/status?pagamentoId=" + encodeURIComponent(atual.pagamentoId))
+    .then(function (d) {
+      if (conferencia !== atual) return;
+      if (d.ok && d.status === "aprovado") {
+        pararConferencia();
+        var validade = Number(d.licencaVencimentoMillis) || 0;
+        mostrarAviso("ativacao-status",
+          "Pagamento aprovado! Seu aparelho está ativado" +
+          (validade ? " até " + formatarData(validade) : "") +
+          ". Se ainda não colocou sua lista, use a aba Minha lista.", "ok");
+        el("ativacao-gerar").disabled = false;
+        return;
+      }
+      if (d.ok && (d.status === "recusado" || d.status === "cancelado")) {
+        pararConferencia();
+        mostrarAviso("ativacao-status",
+          "Esse pagamento não foi aprovado. Gere um novo QR Code para tentar de novo.");
+        el("ativacao-gerar").disabled = false;
+        return;
+      }
+      if (atual.tentativas >= 360 || Date.now() > atual.expiraEmMillis) {
+        pararConferencia();
+        mostrarAviso("ativacao-status",
+          "O QR Code venceu. Se você já pagou, espere um pouco e confira no aplicativo; " +
+          "se não pagou, gere um novo QR Code.");
+        el("ativacao-gerar").disabled = false;
+      }
+    }).catch(function () { /* tenta de novo na próxima conferência */ });
+}
+
+el("ativacao-gerar").addEventListener("click", function () {
+  var mac = el("ativacao-mac").value;
+  if (!normalizarMac(mac)) {
+    mostrarAviso("ativacao-aviso", "Confira o MAC: são 12 letras e números, como AA:BB:CC:DD:EE:FF.");
+    return;
+  }
+  var botao = el("ativacao-gerar");
+  botao.disabled = true;
+  pararConferencia();
+  el("ativacao-qr").classList.add("oculto");
+  mostrarAviso("ativacao-aviso", "");
+  post("/ativacao/criar", { mac: mac }).then(function (d) {
+    if (!d.ok) {
+      mostrarAviso("ativacao-aviso", d.erro || "Não foi possível gerar o Pix agora.");
+      botao.disabled = false;
+      return;
+    }
+    var img = el("ativacao-qr-img");
+    if (d.qrCodeBase64 && /^[A-Za-z0-9+/=]+$/.test(d.qrCodeBase64)) {
+      img.src = "data:image/png;base64," + d.qrCodeBase64;
+      img.classList.remove("oculto");
+    } else {
+      img.removeAttribute("src");
+      img.classList.add("oculto");
+    }
+    el("ativacao-copia").value = d.qrCode || "";
+    var dias = Number(d.dias) || 0;
+    el("ativacao-qr-info").textContent =
+      formatarValor(d.valor) + " por " + dias + (dias === 1 ? " dia" : " dias") +
+      " de ativação. QR válido até " +
+      new Date(Number(d.expiraEmMillis) || Date.now()).toLocaleTimeString("pt-BR",
+        { hour: "2-digit", minute: "2-digit" }) + ".";
+    el("ativacao-qr").classList.remove("oculto");
+    mostrarAviso("ativacao-status",
+      "Aguardando o pagamento… assim que o Pix cair, a ativação entra sozinha nesta tela.", "info");
+    conferencia = {
+      pagamentoId: d.pagamentoId,
+      expiraEmMillis: Number(d.expiraEmMillis) || (Date.now() + 30 * 60000),
+      tentativas: 0,
+      timer: setInterval(conferirPagamento, 5000),
+    };
+    el("ativacao-qr").scrollIntoView({ behavior: "smooth", block: "start" });
+  }).catch(function (e) {
+    mostrarAviso("ativacao-aviso", e.message);
+    botao.disabled = false;
+  });
+});
+
+el("ativacao-copiar").addEventListener("click", function () {
+  var campo = el("ativacao-copia");
+  campo.select();
+  campo.setSelectionRange(0, campo.value.length);
+  function feito() { mostrarAviso("ativacao-aviso", "Código Pix copiado!", "ok"); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(campo.value).then(feito, function () {
+      try { document.execCommand("copy"); feito(); }
+      catch (e) { mostrarAviso("ativacao-aviso", "Toque e segure no código para copiar."); }
+    });
+  } else {
+    try { document.execCommand("copy"); feito(); }
+    catch (e) { mostrarAviso("ativacao-aviso", "Toque e segure no código para copiar."); }
+  }
+});
+
+carregarOferta();
+</script>
+</body>
+</html>

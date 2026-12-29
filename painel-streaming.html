@@ -264,6 +264,40 @@ var StreamingLogic = (function () {
     var v = arredondarDinheiro(config && config.creditoValor);
     return isFinite(v) && v > 0 ? v : 0;
   }
+  /* Site do cliente: ativação pelo Pix (valor + dias definidos pelo
+     ADM em Custos e preços) e teste grátis para quem ainda não
+     ativou. Valor 0/ausente = ativação pelo site desligada. Dias da
+     ativação: padrão 365 (1..3650). Dias de teste: padrão 7
+     (0..30; 0 = sem teste), uma vez por MAC. */
+  function precoAtivacao(config) {
+    var v = arredondarDinheiro(config && config.ativacaoValor);
+    return isFinite(v) && v > 0 ? v : 0;
+  }
+  function diasAtivacao(config) {
+    var d = Math.floor(Number(config && config.ativacaoDias));
+    return isFinite(d) && d >= 1 && d <= 3650 ? d : 365;
+  }
+  function diasTeste(config) {
+    if (!config || config.testeDias == null) return 7;
+    var d = Math.floor(Number(config.testeDias));
+    return isFinite(d) && d >= 0 && d <= 30 ? d : 7;
+  }
+  /* Validação dos campos novos do formulário Custos e preços
+     (valores crus digitados pelo ADM). */
+  function validarAtivacaoTeste(d) {
+    d = d || {};
+    var erros = [];
+    var valor = Number(d.ativacaoValor);
+    if (!isFinite(valor) || valor < 0 || valor > 100000)
+      erros.push("Valor da ativação: de R$ 0 a R$ 100000 (0 desliga a ativação pelo site).");
+    var dias = Number(d.ativacaoDias);
+    if (!isFinite(dias) || Math.floor(dias) !== dias || dias < 1 || dias > 3650)
+      erros.push("Dias da ativação: número inteiro de 1 a 3650.");
+    var teste = Number(d.testeDias);
+    if (!isFinite(teste) || Math.floor(teste) !== teste || teste < 0 || teste > 30)
+      erros.push("Dias de teste: número inteiro de 0 a 30 (0 = sem teste).");
+    return erros;
+  }
   /* Compra de créditos pelo revendedor: quantidade mínima de 5.
      (O ADM adicionar crédito manualmente não tem esse mínimo.) */
   var CREDITO_MINIMO_COMPRA = 5;
@@ -451,9 +485,11 @@ var StreamingLogic = (function () {
   }
 
   /* Notificações do ADM: pagamentos Pix aprovados (mensalidade
-     renovada / créditos comprados), mais recentes primeiro.
-     lidasAte = instante até onde o ADM já leu (guardado no navegador);
-     acima dele é não lida. Pendente/cancelado não notifica. */
+     renovada / créditos comprados / ativação de cliente pelo site),
+     mais recentes primeiro. lidasAte = instante até onde o ADM já
+     leu (guardado no navegador); acima dele é não lida.
+     Pendente/cancelado não notifica. Ativação é do MAC do cliente
+     final — nunca aparece como revendedor. */
   function notificacoesPagamentos(pagamentos, revendedores, lidasAte) {
     var nomes = {};
     (revendedores || []).forEach(function (r) {
@@ -464,8 +500,12 @@ var StreamingLogic = (function () {
       .map(function (pg) {
         var quando = Number(pg.aprovadoEmMillis) || Number(pg.updatedAtMillis) ||
           Number(pg.createdAtMillis) || 0;
-        return { id: pg.id || "", tipo: pg.tipo === "creditos" ? "creditos" : "mensalidade",
-          revendedor: nomes[pg.revendedorId] || "Revendedor",
+        var ativacao = pg.tipo === "ativacao";
+        return { id: pg.id || "",
+          tipo: ativacao ? "ativacao"
+            : (pg.tipo === "creditos" ? "creditos" : "mensalidade"),
+          revendedor: ativacao ? "" : (nomes[pg.revendedorId] || "Revendedor"),
+          mac: ativacao ? formatarMac(pg.macId || pg.mac || "") : "",
           valor: arredondarDinheiro(pg.valor) || 0,
           quantidade: Math.floor(Number(pg.quantidade) || 0),
           dias: Math.floor(Number(pg.dias) || 0),
@@ -565,15 +605,28 @@ var StreamingLogic = (function () {
             ((b[2] & 0xff) * 256) + (b[3] & 0xff);
     return String(v % 1000000).padStart(6, "0");
   }
-  /* Tipo do cliente, sem campo novo no documento: quem tem
-     usuario/senha gravados é cliente "painel" (revenda e, desde
-     2026-12-29, também o ADM na sub-aba "Meus clientes painel");
-     os demais (urlM3u/chave, incluindo avulso antigo sem chave e
-     cliente antigo da revenda só com URL) são "avulso". É essa
-     classificação que separa as duas sub-abas do ADM. */
+  /* Tipo do cliente: origem="site" é o cliente que se cadastrou
+     pelo site do cliente (MAC/chave + link M3U dele, teste ou
+     ativação paga) — vem primeiro, mesmo que tenha link. Sem
+     origem, vale como sempre: quem tem usuario/senha gravados é
+     cliente "painel" (revenda e o ADM na sub-aba "Meus clientes
+     painel"); os demais (urlM3u/chave, incluindo avulso antigo sem
+     chave e cliente antigo da revenda só com URL) são "avulso".
+     É essa classificação que separa as três sub-abas do ADM. */
   function tipoCliente(c) {
+    if (c && c.origem === "site") return "site";
     return (c && String(c.usuario || "").trim() &&
             String(c.senha || "").trim()) ? "painel" : "avulso";
+  }
+  /* Estado do cliente do site para a lista do ADM:
+     "teste" (licença futura, ainda não ativou), "ativado"
+     (licença futura com ativação paga/manual) ou "vencido". */
+  function estadoClienteSite(c, agora) {
+    agora = agora || Date.now();
+    if (!c || c.ativo === false ||
+        !c.licencaVencimentoMillis || c.licencaVencimentoMillis <= agora)
+      return "vencido";
+    return c.ativacaoPaga === true ? "ativado" : "teste";
   }
   /* Cadastro de cliente, dois formatos (v4.2):
      - PAINEL (tipo="painel", revenda ou ADM): MAC, nome do cliente
@@ -621,6 +674,8 @@ var StreamingLogic = (function () {
     painelCortaCliente: painelCortaCliente, podePagar: podePagar,
     arredondarDinheiro: arredondarDinheiro, precoMensalidade: precoMensalidade,
     diasMensalidade: diasMensalidade, precoCredito: precoCredito,
+    precoAtivacao: precoAtivacao, diasAtivacao: diasAtivacao,
+    diasTeste: diasTeste, validarAtivacaoTeste: validarAtivacaoTeste,
     totalCreditos: totalCreditos, servidorUrlOk: servidorUrlOk,
     CREDITO_MINIMO_COMPRA: CREDITO_MINIMO_COMPRA,
     aplicarDebito: aplicarDebito, edicaoEhRenovacao: edicaoEhRenovacao,
@@ -633,6 +688,7 @@ var StreamingLogic = (function () {
     documentoAdminReset: documentoAdminReset,
     adminResetEstado: adminResetEstado,
     validarCliente: validarCliente, tipoCliente: tipoCliente,
+    estadoClienteSite: estadoClienteSite,
     extrairCredenciaisUrl: extrairCredenciaisUrl,
     textoChaveMac: textoChaveMac, chaveDeDigest: chaveDeDigest,
     notificacoesPagamentos: notificacoesPagamentos
@@ -645,7 +701,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
 /* Painel de revendedores Max Streaming — HTML/CSS/JS puro, Firebase REST
    (sem SDK), projeto max-streaming-e26e7, separado das entregas.
    Coleções: admins (bootstrap manual no console), streaming_revendedores, streaming_marcas,
-   streaming_clientes, streaming_dns, streaming_config, streaming_debito_marcador.
+   streaming_clientes, streaming_dns, streaming_config, streaming_debito_marcador,
+   streaming_pagamentos e streaming_cliente_site (privado do site do cliente).
    Cadastro/renovação de cliente pelo revendedor vai num batch (commit)
    com o débito de créditos — as regras do Firestore conferem tudo.
    Demonstração com dados fictícios: abra com ?demo=1. */
@@ -661,7 +718,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var eu = null;           // streaming_revendedores/{uid} (null p/ ADM sem cadastro)
   var marca = {};          // streaming_marcas/{uid}
   var config = { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 0,
-    mensalidadeDias: 30, creditoValor: 0, servidorUrl: "" };
+    mensalidadeDias: 30, creditoValor: 0, servidorUrl: "",
+    ativacaoValor: 0, ativacaoDias: 365, testeDias: 7, admUid: "" };
   /* Endereço certo do Worker de pagamentos (para conferir na tela do ADM
      e na mensagem de erro quando a conexão com ele falha). */
   var SERVIDOR_URL_ESPERADA = "https://maxstreaming-servidor.maxxhummer6.workers.dev";
@@ -670,7 +728,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   var clientes = [];       // meus clientes (revendedor ou do ADM: avulsos + painel)
   var revendedores = [];   // só ADM
   var view = "usuarios";   // usuarios|revendedores|dns|personalizacao|conta|config
-  var abaClientesAdm = "avulsos"; // sub-aba do ADM em Meus clientes: avulsos|painel
+  var abaClientesAdm = "avulsos"; // sub-aba do ADM em Meus clientes: avulsos|painel|site
   var jaCarregou = false;  // 1ª carga já feita (ADM cai em Revendedores só nela)
   var dnsPorDono = {};     // uid -> [{nome,url}] (streaming_dns/{uid})
   var dnsEditDono = null;  // dono em edição na tela DNS
@@ -754,7 +812,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function fecharModal() { $("modal").hidden = true; modalAberto = false; }
   function abrirNotificacoes() {
     var itens = notificacoes.length ? notificacoes.map(function (n) {
-      var titulo = n.tipo === "creditos"
+      var titulo = n.tipo === "ativacao"
+        ? "✅ Ativação do MAC " + esc(n.mac) +
+          (n.dias ? " (" + n.dias + " dias)" : "")
+        : n.tipo === "creditos"
         ? "💳 " + esc(n.revendedor) + " comprou " + n.quantidade + " crédito(s)"
         : "🔄 " + esc(n.revendedor) + " renovou a mensalidade" +
           (n.dias ? " (" + n.dias + " dias)" : "");
@@ -767,8 +828,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<b>' + dinheiro(n.valor) + '</b></div>' +
         '<div class="muted small">' + quando + "</div></div>";
     }).join("")
-      : '<p class="muted">Nenhum pagamento ainda. Quando um revendedor pagar a mensalidade ' +
-        'ou comprar créditos pelo Pix, aparece aqui.</p>';
+      : '<p class="muted">Nenhum pagamento ainda. Quando um revendedor pagar a mensalidade, ' +
+        'comprar créditos pelo Pix ou um cliente ativar pelo site, aparece aqui.</p>';
     mostrarModal("🔔 Notificações de pagamento", itens);
     marcarNotificacoesLidas();
     atualizarSininho(false);
@@ -860,14 +921,20 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     }
     if (demo) {
       demoDados.clientes.forEach(function (c) {
-        if (c.revendedorId === donoId) Object.assign(c, status);
+        /* Cliente do site é sempre painelPlanoTipo="adm": a
+           sincronização de status nunca o transforma em
+           mensalidade/sem_vencimento. */
+        if (c.revendedorId === donoId && c.origem !== "site")
+          Object.assign(c, status);
       });
       return Promise.resolve();
     }
     return queryEqualsTodos("streaming_clientes", "revendedorId", donoId)
       .then(function (lista) {
         var agora = Date.now();
-        var alvo = lista.filter(desatualizado);
+        var alvo = lista.filter(function (c) {
+          return c.origem !== "site" && desatualizado(c);
+        });
         var lotes = [];
         for (var i = 0; i < alvo.length; i += 400) {
           lotes.push(alvo.slice(i, i + 400).map(function (c) {
@@ -1111,8 +1178,25 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
           dnsItens: [{ nome: "Max Streaming", url: "https://dns-max.exemplo.com" }],
           licencaVencimentoMillis: agora + 25 * L.DIA,
           painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true,
-          ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA }
+          ativo: true, createdAtMillis: agora - 5 * L.DIA, updatedAtMillis: agora - 5 * L.DIA },
+        { id: "223344556677", mac: "22:33:44:55:66:77", revendedorId: "demo-adm",
+          nomeCliente: "", nomePlaylist: "Max Streaming",
+          usuario: "", senha: "", chave: "987855",
+          urlM3u: "https://exemplo.com/cliente-site.m3u",
+          dnsItens: [], origem: "site", ativacaoPaga: false,
+          licencaVencimentoMillis: agora + 5 * L.DIA,
+          painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true,
+          ativo: true, createdAtMillis: agora - 2 * L.DIA, updatedAtMillis: agora - 2 * L.DIA }
       ],
+      /* Documento privado fictício do cliente do site (senha/teste):
+         excluir o cliente público NÃO apaga isto, para o teste não
+         reiniciar — igual ao servidor. */
+      clienteSite: {
+        "223344556677": { mac: "22:33:44:55:66:77",
+          senhaHash: "hash-ficticio", senhaSalt: "salt-ficticio",
+          testeInicioMillis: agora - 2 * L.DIA,
+          createdAtMillis: agora - 2 * L.DIA, updatedAtMillis: agora - 2 * L.DIA }
+      },
       dns: {
         "demo-rev-ana": [
           { nome: "Principal", url: "https://dns1.exemplo.com" },
@@ -1135,10 +1219,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         { id: "demo-pag-2", revendedorId: "demo-rev-ana", tipo: "mensalidade", quantidade: 0,
           dias: 30, valor: 50, status: "aprovado", aprovadoEmMillis: agora - 86400000 },
         { id: "demo-pag-3", revendedorId: "demo-rev-ana", tipo: "creditos", quantidade: 5,
-          dias: 0, valor: 25, status: "pendente", aprovadoEmMillis: 0 }
+          dias: 0, valor: 25, status: "pendente", aprovadoEmMillis: 0 },
+        { id: "demo-pag-4", revendedorId: "demo-adm", tipo: "ativacao",
+          macId: "223344556677", quantidade: 0,
+          dias: 365, valor: 35, status: "aprovado", aprovadoEmMillis: agora - 7200000 }
       ],
       config: { custoCadastro: 1, custoRenovacao: 1, mensalidadeValor: 50,
-        mensalidadeDias: 30, creditoValor: 5, servidorUrl: "https://demo.exemplo.com" }
+        mensalidadeDias: 30, creditoValor: 5, servidorUrl: "https://demo.exemplo.com",
+        ativacaoValor: 35, ativacaoDias: 365, testeDias: 7, admUid: "demo-adm" }
     };
   }
   function aplicarDemo() {
@@ -1161,7 +1249,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
                mensalidadeValor: num(doc.mensalidadeValor, 0),
                mensalidadeDias: L.diasMensalidade(doc),
                creditoValor: num(doc.creditoValor, 0),
-               servidorUrl: texto(doc.servidorUrl) };
+               servidorUrl: texto(doc.servidorUrl),
+               ativacaoValor: L.precoAtivacao(doc),
+               ativacaoDias: L.diasAtivacao(doc),
+               testeDias: L.diasTeste(doc),
+               admUid: texto(doc.admUid) };
   }
   /* Relê os preços/endereço do servidor direto do banco (o ADM pode
      ter acabado de salvar; a cópia carregada ao abrir o painel pode
@@ -1188,7 +1280,22 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         getDoc("streaming_marcas", session.uid),
         getDoc("streaming_dns", session.uid),
         getDoc("streaming_config", "sistema"),
-        queryEquals("streaming_clientes", "revendedorId", session.uid, 500),
+        /* Meus clientes + (só ADM) clientes do site criados antes
+           de ele salvar Custos e preços, que nascem com
+           revendedorId="site" até a config ter o admUid. */
+        ehAdmin
+          ? Promise.all([
+              queryEquals("streaming_clientes", "revendedorId", session.uid, 500),
+              queryEquals("streaming_clientes", "revendedorId", "site", 500)
+            ]).then(function (duas) {
+              var vistos = {}, juntos = [];
+              duas[0].concat(duas[1]).forEach(function (c) {
+                if (vistos[c.id]) return;
+                vistos[c.id] = true; juntos.push(c);
+              });
+              return juntos;
+            })
+          : queryEquals("streaming_clientes", "revendedorId", session.uid, 500),
         ehAdmin ? listCollection("streaming_revendedores", 500) : Promise.resolve([])
       ]);
     }).then(function (r) {
@@ -1196,7 +1303,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       dnsPorDono = {};
       dnsPorDono[session.uid] = L.normalizarListaDns(r[2] && r[2].itens);
       if (r[3]) aplicarConfig(r[3]);
-      clientes = r[4].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
+      clientes = r[4]
+        /* Revendedor comum nunca vê cliente do site. */
+        .filter(function (c) { return ehAdmin || c.origem !== "site"; })
+        .sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       revendedores = r[5].sort(function (a, b) { return num(b.createdAtMillis) - num(a.createdAtMillis); });
       /* ADM cai em Revendedores só na 1ª carga; nas recargas (ex.:
          depois de salvar um cliente) fica na tela/sub-aba em que está. */
@@ -1468,6 +1578,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     if (e === "vencida") return '<span class="pill pill-vermelho">Vencida</span>';
     return '<span class="pill pill-amarelo">Desativada</span>';
   }
+  /* Selo do cliente do site: teste, ativado ou vencido, com a data. */
+  function pillClienteSite(c) {
+    var e = L.estadoClienteSite(c);
+    if (e === "teste") return '<span class="pill pill-amarelo">Teste até ' +
+      dataLabel(c.licencaVencimentoMillis) + "</span>";
+    if (e === "ativado") return '<span class="pill pill-verde">Ativado até ' +
+      dataLabel(c.licencaVencimentoMillis) + "</span>";
+    return '<span class="pill pill-vermelho">Vencido</span>';
+  }
 
   /* ---------------- Pix: renovar painel / comprar créditos ----------------
      O QR é gerado pelo servidor de pagamentos do streaming (Worker
@@ -1645,13 +1764,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     }, demo ? 4000 : 5000);
   }
 
-  /* Sub-abas do ADM em "Meus clientes": avulsos (MAC/chave/M3U) e
-     clientes painel (MAC/login/senha, igual revenda). A classificação
-     vem dos campos gravados (L.tipoCliente), sem campo novo. A
-     revenda não tem sub-aba: lista única, como sempre. */
+  /* Sub-abas do ADM em "Meus clientes": avulsos (MAC/chave/M3U),
+     clientes painel (MAC/login/senha, igual revenda) e clientes do
+     site (origem="site": a pessoa se cadastrou pelo site, com o
+     link M3U dela, em teste ou ativada). A classificação vem de
+     L.tipoCliente. A revenda não tem sub-aba (lista única, como
+     sempre) e nunca vê cliente do site. */
   function clientesDaAba() {
-    if (!ehAdmin) return clientes;
-    var tipo = abaClientesAdm === "painel" ? "painel" : "avulso";
+    if (!ehAdmin)
+      return clientes.filter(function (c) { return L.tipoCliente(c) !== "site"; });
+    var tipo = abaClientesAdm === "painel" ? "painel"
+      : abaClientesAdm === "site" ? "site" : "avulso";
     return clientes.filter(function (c) { return L.tipoCliente(c) === tipo; });
   }
   function contarClientesAdm(tipo) {
@@ -1667,14 +1790,16 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     return '<div class="abas" role="group" aria-label="Tipo de cliente">' +
       aba("avulsos", "Clientes avulsos", contarClientesAdm("avulso")) +
       aba("painel", "Meus clientes painel", contarClientesAdm("painel")) +
+      aba("site", "Clientes do site", contarClientesAdm("site")) +
       "</div>";
   }
   function viewUsuarios() {
+    var baseStats = ehAdmin ? clientes : clientesDaAba();
     var stats = '<div class="stats">' +
-      '<div class="stat"><div class="valor">' + clientes.length + '</div><div class="rotulo">' +
+      '<div class="stat"><div class="valor">' + baseStats.length + '</div><div class="rotulo">' +
         (ehAdmin ? "Clientes no total" : "Usuários") + '</div></div>' +
       '<div class="stat"><div class="valor">' +
-        clientes.filter(function (c) { return L.licencaEstado(c) === "ativa"; }).length +
+        baseStats.filter(function (c) { return L.licencaEstado(c) === "ativa"; }).length +
         '</div><div class="rotulo">Licenças ativas</div></div>' +
       (ehAdmin ? "" :
         '<div class="stat"><div class="valor">' + creditosLabel(eu) +
@@ -1694,13 +1819,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       '<div class="card"><div class="row">' +
         '<div class="grow"><input id="busca-clientes" placeholder="Buscar por nome do cliente, nome da lista, usuário ou MAC…" value="' +
           esc(buscaClientes) + '"></div>' +
+        /* Cliente do site quem cria é o site: sem botão de adicionar. */
+        (ehAdmin && abaClientesAdm === "site" ? "" :
         '<button class="btn btn-primario" id="btn-novo-cliente"' + (podeOperar() ? "" : " disabled") +
           ">" + (ehAdmin
             ? (abaClientesAdm === "painel" ? "+ Adicionar cliente painel" : "+ Adicionar avulso")
-            : "+ Adicionar usuário" + custoBotao("cadastro")) + "</button>" +
+            : "+ Adicionar usuário" + custoBotao("cadastro")) + "</button>") +
         '<button class="btn btn-perigo" id="btn-excluir-sel">Excluir selecionados</button>' +
         htmlAlternador() +
       "</div>" +
+      (ehAdmin && abaClientesAdm === "site"
+        ? '<p class="muted small">Quem cria o cliente do site é a própria pessoa, pelo site ' +
+          "(MAC e chave, link M3U dela, teste ou ativação pelo Pix). Editar o link e a senha é " +
+          "no site; aqui você renova, exclui ou reseta a senha do site.</p>" : "") +
       (podeOperar() ? "" : '<p class="muted small">Cadastro pausado: painel ' + meuEstado() + ".</p>") +
       '<div id="form-cliente"></div><div id="lista-clientes" style="margin-top:1rem"></div></div>';
   }
@@ -1723,7 +1854,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
          nunca a senha (nem dentro da URL antiga). Avulso do ADM:
          mostra a URL M3U, como sempre. */
       var detalheLista;
-      if (ehAdmin && L.tipoCliente(c) === "avulso") {
+      var ehSite = L.tipoCliente(c) === "site";
+      if (ehSite) {
+        /* Cliente do site: o link M3U é dele (como no avulso);
+           ativou sem lista, ainda não colocou o link no site. */
+        detalheLista = texto(c.urlM3u)
+          ? '<div class="url detalhe">' + esc(c.urlM3u) + "</div>"
+          : '<div class="small muted detalhe">Cliente do site · sem lista ainda ' +
+            "(a pessoa coloca o link M3U no site).</div>";
+      } else if (ehAdmin && L.tipoCliente(c) === "avulso") {
         detalheLista = '<div class="url detalhe">' + esc(c.urlM3u) + "</div>";
       } else if (texto(c.usuario)) {
         detalheLista = '<div class="small muted detalhe">Usuário da lista: <b>' +
@@ -1741,15 +1880,21 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         '<span class="titulo">' + (texto(c.nomeCliente)
           ? "Cliente: " + esc(c.nomeCliente)
           : esc(c.nomePlaylist ||
-              (L.tipoCliente(c) === "painel" ? "Cliente painel" : "Cliente avulso"))) +
-          "</span>" + pillLicenca(c) +
+              (ehSite ? "Cliente do site"
+                : L.tipoCliente(c) === "painel" ? "Cliente painel" : "Cliente avulso"))) +
+          "</span>" + (ehSite ? pillClienteSite(c) : pillLicenca(c)) +
         '<span class="mono muted">' + esc(c.mac) + "</span></div>" +
         '<div class="small muted detalhe">Lista no app (aba Playlist): <b>' + esc(c.nomePlaylist || "—") + "</b>" +
         " · Licença até " + dataLabel(c.licencaVencimentoMillis) + "</div>" +
         '<span class="small muted so-lista">Vence ' + dataLabel(c.licencaVencimentoMillis) + "</span>" +
         detalheLista +
         '<div class="row" style="margin-top:.5rem">' +
-          '<button class="btn" data-editar="' + c.id + '">Editar</button>' +
+          /* Cliente do site não tem formulário de edição (editar é
+             no site); no lugar, resetar a senha do site. */
+          (ehSite
+            ? '<button class="btn" data-reset-senha-site="' + c.id +
+              '">Resetar senha do site</button>'
+            : '<button class="btn" data-editar="' + c.id + '">Editar</button>') +
           '<button class="btn btn-verde" data-renovar30="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
             ">Renovar +30 dias" + custoBotao("renovacao") + "</button>" +
           '<button class="btn btn-verde" data-renovar365="' + c.id + '"' + (podeOperar() ? "" : " disabled") +
@@ -1759,6 +1904,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     }).join("") : '<p class="muted">' + (ehAdmin
       ? (abaClientesAdm === "painel"
           ? "Nenhum cliente painel encontrado."
+          : abaClientesAdm === "site"
+          ? "Nenhum cliente do site encontrado."
           : "Nenhum cliente avulso encontrado.")
       : "Nenhum usuário encontrado.") + "</p>";
     Array.prototype.forEach.call(document.querySelectorAll(".sel-cliente"), function (cb) {
@@ -1773,9 +1920,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       });
     }
     ligar("data-editar", function (id) {
+      var c = clientePorId(id);
+      /* Cliente do site não tem formulário de edição. */
+      if (c && L.tipoCliente(c) === "site") return;
       editandoId = id;
       /* Editar abre o formulário do tipo do cliente (e a sub-aba dele). */
-      var c = clientePorId(id);
       if (ehAdmin && c) {
         var abaDoCliente = L.tipoCliente(c) === "painel" ? "painel" : "avulsos";
         if (abaDoCliente !== abaClientesAdm) {
@@ -1784,6 +1933,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       }
       renderFormCliente();
     });
+    ligar("data-reset-senha-site", function (id) { resetarSenhaSite(id); });
     ligar("data-excluir", function (id) { excluirClientes([id]); });
     ligar("data-renovar30", function (id) { renovarCliente(id, 30); });
     ligar("data-renovar365", function (id) { renovarCliente(id, 365); });
@@ -1814,6 +1964,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     var novo = editandoId === "";
     var existente = novo ? null : clientePorId(editandoId);
     if (!novo && !existente) { editandoId = null; box.innerHTML = ""; return; }
+    /* Cliente do site edita no site; aqui não há formulário para ele. */
+    if (!novo && L.tipoCliente(existente) === "site") {
+      editandoId = null; box.innerHTML = ""; return;
+    }
     /* Tipo do formulário: revenda é sempre painel; ADM novo segue a
        sub-aba ativa; edição segue o tipo gravado do cliente. */
     var tipoForm = !ehAdmin ? "painel"
@@ -1970,7 +2124,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function ligarUsuarios() {
     Array.prototype.forEach.call(document.querySelectorAll("[data-aba-clientes]"), function (b) {
       b.onclick = function () {
-        var aba = b.getAttribute("data-aba-clientes") === "painel" ? "painel" : "avulsos";
+        var valor = b.getAttribute("data-aba-clientes");
+        var aba = valor === "painel" ? "painel" : valor === "site" ? "site" : "avulsos";
         if (aba === abaClientesAdm) return;
         abaClientesAdm = aba;
         editandoId = null; selecionados = {}; buscaClientes = "";
@@ -1985,7 +2140,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     renderListaClientes();
     renderFormCliente();
     $("busca-clientes").oninput = function () { buscaClientes = this.value; renderListaClientes(); };
-    $("btn-novo-cliente").onclick = function () { editandoId = ""; renderFormCliente(); };
+    var btnNovo = $("btn-novo-cliente");
+    if (btnNovo) btnNovo.onclick = function () { editandoId = ""; renderFormCliente(); };
     $("btn-excluir-sel").onclick = function () {
       var ids = Object.keys(selecionados);
       if (!ids.length) return alert("Selecione pelo menos um usuário.");
@@ -2022,6 +2178,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
      ADM (avulso ou painel) é sempre "adm" — nunca cortado — mesmo
      que a conta do ADM também tenha perfil de revendedor. */
   function statusPainelDoCliente(c) {
+    /* Cliente do site é sempre "adm" (nunca cortado por painel de
+       revenda), inclusive o criado com revendedorId="site" antes
+       de o ADM salvar a config com o admUid. */
+    if (c.origem === "site" || (ehAdmin && c.revendedorId === "site"))
+      return { painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true };
     if (ehAdmin && c.revendedorId === session.uid)
       return { painelPlanoTipo: "adm", painelVencimentoMillis: 0, painelAtivo: true };
     if (eu && c.revendedorId === session.uid) return L.statusPainelCliente(eu);
@@ -2032,7 +2193,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       || { painelPlanoTipo: c.painelPlanoTipo || "adm",
           painelVencimentoMillis: num(c.painelVencimentoMillis),
           painelAtivo: c.painelAtivo !== false };
-    return Object.assign({}, status, { mac: c.mac, revendedorId: c.revendedorId,
+    var campos = Object.assign({}, status, { mac: c.mac, revendedorId: c.revendedorId,
       nomeCliente: texto(c.nomeCliente), nomePlaylist: c.nomePlaylist,
       // Painel (revenda ou ADM): usuario/senha da lista, urlM3u e
       // chave "". Avulso: urlM3u + chave, usuario/senha "". Os campos
@@ -2043,9 +2204,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       urlM3u: texto(c.urlM3u),
       // Cópia das DNS do dono: é daqui que o app lê as DNS do
       // revendedor daquele MAC (streaming_dns é privado dono/ADM).
-      dnsItens: L.normalizarListaDns(dnsPorDono[c.revendedorId] || c.dnsItens || []),
+      // Cliente do site NÃO recebe DNS: a lista dele é o link M3U
+      // direto, dnsItens fica [].
+      dnsItens: c.origem === "site" ? []
+        : L.normalizarListaDns(dnsPorDono[c.revendedorId] || c.dnsItens || []),
       licencaVencimentoMillis: c.licencaVencimentoMillis, ativo: c.ativo,
       createdAtMillis: c.createdAtMillis, updatedAtMillis: c.updatedAtMillis });
+    /* Campos do site preservados em qualquer reescrita completa
+       (sem máscara): apagar origem/ativacaoPaga tiraria o cliente
+       da aba do site e voltaria o estado para teste. */
+    if (c.origem) campos.origem = c.origem;
+    if (typeof c.ativacaoPaga === "boolean") campos.ativacaoPaga = c.ativacaoPaga;
+    return campos;
   }
   function salvarCliente(existente, dados) {
     var agora = Date.now();
@@ -2105,19 +2275,26 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
     var custo = confirmarCusto("renovacao");
     if (custo < 0) return;
     var novaLicenca = L.renovacaoMillis(c.licencaVencimentoMillis, dias);
+    var ehSite = L.tipoCliente(c) === "site";
     if (demo) {
       c.licencaVencimentoMillis = novaLicenca; c.ativo = true; c.updatedAtMillis = Date.now();
+      /* Renovar cliente do site pelo ADM = ativação manual dele. */
+      if (ehSite) c.ativacaoPaga = true;
       if (!ehAdmin) eu.creditos = L.aplicarDebito(eu.creditos, custo);
       aplicarDemo(); view = "usuarios"; render();
       return toast("Licença renovada até " + dataLabel(novaLicenca) + " (demonstração).");
     }
     var atualizado = Object.assign({}, c, { licencaVencimentoMillis: novaLicenca,
-      ativo: true, updatedAtMillis: Date.now() });
+      ativo: true, updatedAtMillis: Date.now() },
+      ehSite ? { ativacaoPaga: true } : {});
+    /* Escrita parcial: não toca urlM3u/origem/chave do cliente do
+       site; só a licença e o ativacaoPaga da ativação manual. */
     var promessa = (ehAdmin || custo === 0)
       ? updateDoc("streaming_clientes", id, Object.assign({},
           statusPainelDoCliente(c) || {},
           { licencaVencimentoMillis: novaLicenca,
-            ativo: true, updatedAtMillis: atualizado.updatedAtMillis }))
+            ativo: true, updatedAtMillis: atualizado.updatedAtMillis },
+          ehSite ? { ativacaoPaga: true } : {}))
       : batchComDebito(writeUpdate("streaming_clientes", id, camposCliente(atualizado),
           { precondition: c._updateTime ? { updateTime: c._updateTime } : { exists: true } }),
           "renovacao", custo);
@@ -2125,10 +2302,48 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       toast("Licença renovada até " + dataLabel(novaLicenca) + "."); return carregarTudo();
     }).catch(function (e) { alert(erroAmigavel(e)); });
   }
+  /* Resetar a senha que a pessoa pôs no site para proteger o link:
+     limpa senhaHash/senhaSalt do documento privado
+     streaming_cliente_site/{MAC} (só ADM lê/escreve). O link M3U e
+     a licença não mudam; a pessoa cria uma senha nova no site. */
+  function resetarSenhaSite(id) {
+    var c = clientePorId(id);
+    if (!c || L.tipoCliente(c) !== "site") return;
+    if (!confirm("Resetar a senha do site do MAC " + c.mac + "? " +
+        "A pessoa vai poder criar uma senha nova no site. " +
+        "O link M3U e a licença não mudam.")) return;
+    if (demo) {
+      var privado = demoDados.clienteSite && demoDados.clienteSite[id];
+      if (!privado || (!privado.senhaHash && !privado.senhaSalt))
+        return alert("Este cliente do site não tem senha cadastrada.");
+      privado.senhaHash = ""; privado.senhaSalt = "";
+      privado.updatedAtMillis = Date.now();
+      return toast("Senha do site resetada (demonstração).");
+    }
+    getDoc("streaming_cliente_site", id).then(function (doc) {
+      if (!doc)
+        return alert("Não há senha do site para este MAC " +
+          "(o registro privado dele não existe).");
+      if (!texto(doc.senhaHash) && !texto(doc.senhaSalt))
+        return alert("Este cliente do site não tem senha cadastrada.");
+      return updateDoc("streaming_cliente_site", id,
+        { senhaHash: "", senhaSalt: "", updatedAtMillis: Date.now() })
+        .then(function () { toast("Senha do site resetada."); });
+    }).catch(function (e) { alert(erroAmigavel(e)); });
+  }
   function excluirClientes(ids) {
+    var temSite = ids.some(function (id) {
+      var c = clientePorId(id);
+      return c && L.tipoCliente(c) === "site";
+    });
     if (!confirm("Excluir " + ids.length + " usuário(s)? " +
         (ehAdmin ? "" : "Créditos já gastos NÃO são devolvidos. ") +
-        "O aparelho perde o acesso na hora.")) return;
+        "O aparelho perde o acesso na hora." +
+        /* Cliente do site: apaga SÓ o documento público. O privado
+           (streaming_cliente_site: senha/teste) fica de propósito,
+           para o teste não reiniciar se a pessoa recriar pelo site. */
+        (temSite ? " Cliente do site: o registro privado (senha e teste) fica guardado, " +
+          "para o teste não reiniciar se a pessoa voltar pelo site." : ""))) return;
     if (demo) {
       demoDados.clientes = demoDados.clientes.filter(function (c) { return ids.indexOf(c.id) < 0; });
       selecionados = {}; aplicarDemo(); view = "usuarios"; render();
@@ -2634,10 +2849,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
   function sincronizarDnsNosClientes(donoId, itens) {
     if (demo) {
       demoDados.clientes.forEach(function (c) {
-        if (c.revendedorId === donoId) c.dnsItens = itens;
+        /* Cliente do site: lista é o link M3U direto, dnsItens []. */
+        if (c.revendedorId === donoId && c.origem !== "site") c.dnsItens = itens;
       });
       return Promise.resolve(demoDados.clientes.filter(function (c) {
-        return c.revendedorId === donoId;
+        return c.revendedorId === donoId && c.origem !== "site";
       }).length);
     }
     var itensNorm = L.normalizarListaDns(itens);
@@ -2648,8 +2864,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
            sincroniza, sem regravar todo mundo à toa. A escrita é
            parcial (máscara) — nunca toca usuario/senha/chave. */
         var alvo = lista.filter(function (c) {
-          return JSON.stringify(L.normalizarListaDns(c.dnsItens || [])) !==
-            JSON.stringify(itensNorm);
+          /* Cliente do site fica fora: dnsItens dele é [] sempre. */
+          return c.origem !== "site" &&
+            JSON.stringify(L.normalizarListaDns(c.dnsItens || [])) !==
+              JSON.stringify(itensNorm);
         });
         var lotes = [];
         for (var i = 0; i < alvo.length; i += 400) {
@@ -2661,7 +2879,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         }
         return lotes.reduce(function (cadeia, writes) {
           return cadeia.then(function () { return commitWrites(writes); });
-        }, Promise.resolve()).then(function () { return lista.length; });
+        }, Promise.resolve()).then(function () {
+          return lista.filter(function (c) { return c.origem !== "site"; }).length;
+        });
       });
   }
   function salvarDns(donoId, itens) {
@@ -2803,7 +3023,25 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       "(barra no fim não importa). Só o endereço (começando com https://). Nunca cole aqui o token " +
       "do Mercado Pago nem senha nenhuma — eles ficam só nos segredos do Worker.</p>" +
       '<button class="btn btn-bloco" id="cfg-testar-servidor">Testar servidor</button>' +
-      '<p class="muted small" id="cfg-teste-resultado" hidden></p>' +
+      '<p class="muted small" id="cfg-teste-resultado" hidden></p></div>' +
+      '<div class="card"><h2>Site do cliente (ativação e teste)</h2>' +
+      '<p class="muted small">No <b>site do cliente</b>, a pessoa entra com o MAC e a chave, ' +
+      "coloca o link M3U dela e pode pôr uma senha para só ela acessar o link. " +
+      "Sem ativação, o aplicativo tem os <b>dias de teste</b> abaixo — <b>uma vez por MAC</b> " +
+      "(o teste não reinicia). Para continuar, ela ativa pelo <b>Pix</b> pagando o " +
+      "<b>valor da ativação</b> pelos <b>dias da ativação</b>. " +
+      "Valor <b>0</b> desliga a ativação pelo site; teste <b>0</b> desliga o teste.</p>" +
+      '<div class="grid3">' +
+      '<div><label>Valor da ativação (R$)</label>' +
+      '<input id="cfg-ativacao-valor" type="number" min="0" step="0.01" value="' +
+        config.ativacaoValor + '"></div>' +
+      '<div><label>Dias da ativação</label>' +
+      '<input id="cfg-ativacao-dias" type="number" min="1" max="3650" value="' +
+        config.ativacaoDias + '"></div>' +
+      '<div><label>Dias de teste</label>' +
+      '<input id="cfg-teste-dias" type="number" min="0" max="30" value="' +
+        config.testeDias + '"></div>' +
+      "</div>" +
       '<button class="btn btn-primario btn-bloco" id="cfg-salvar">Salvar custos e preços</button></div>';
   }
   function ligarConfig() {
@@ -2855,6 +3093,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       var mensValor = L.arredondarDinheiro(parseFloat(String($("cfg-mensalidade-valor").value).replace(",", ".")));
       var mensDias = parseInt($("cfg-mensalidade-dias").value, 10);
       var credValor = L.arredondarDinheiro(parseFloat(String($("cfg-credito-valor").value).replace(",", ".")));
+      var ativacaoValor = L.arredondarDinheiro(parseFloat(String($("cfg-ativacao-valor").value).replace(",", ".")));
+      var ativacaoDias = $("cfg-ativacao-dias").value === "" ? NaN
+        : Number($("cfg-ativacao-dias").value);
+      var testeDias = $("cfg-teste-dias").value === "" ? NaN
+        : Number($("cfg-teste-dias").value);
       var servidorUrl = texto($("cfg-servidor-url").value).replace(/\/+$/, "");
       if (!isFinite(cad) || cad < 0 || cad > 1000 || !isFinite(ren) || ren < 0 || ren > 1000)
         return alert("Custos devem ser números inteiros de 0 a 1000.");
@@ -2866,9 +3109,16 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
       if (servidorUrl && !L.servidorUrlOk(servidorUrl))
         return alert("Endereço do servidor inválido: cole só a URL do Worker, " +
           "começando com https:// (nunca token ou senha).");
+      var errosSite = L.validarAtivacaoTeste({ ativacaoValor: ativacaoValor,
+        ativacaoDias: ativacaoDias, testeDias: testeDias });
+      if (errosSite.length) return alert(errosSite.join("\n"));
+      /* admUid: é para o ADM que o cliente do site nasce
+         (revendedorId) depois que esta config é salva. */
       var dados = { custoCadastro: cad, custoRenovacao: ren,
         mensalidadeValor: mensValor, mensalidadeDias: mensDias,
         creditoValor: credValor, servidorUrl: servidorUrl,
+        ativacaoValor: ativacaoValor, ativacaoDias: ativacaoDias,
+        testeDias: testeDias, admUid: session.uid,
         updatedAtMillis: Date.now() };
       if (demo) {
         Object.assign(demoDados.config, dados);
@@ -2967,7 +3217,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = StreamingL
         "<p><b>Administrador</b> do Max Streaming</p>" +
         '<p class="muted">E-mail: ' + esc(session.email) + "</p>" +
         '<p class="muted small">Seu UID: <code>' + esc(session.uid) + "</code></p>" +
-        '<p class="muted small">Seus clientes (avulsos e painel) ficam em “Meus clientes”, sem custo de créditos, ' +
+        '<p class="muted small">Seus clientes (avulsos, painel e do site) ficam em “Meus clientes”, sem custo de créditos, ' +
         "com a sua marca de “Minha marca”.</p>" +
         '<button class="btn" id="conta-recarregar">Recarregar dados</button> ' +
         '<button class="btn btn-perigo" id="conta-sair">Sair</button></div>';
